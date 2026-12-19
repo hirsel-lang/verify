@@ -1,0 +1,231 @@
+fn config() -> prop.Config {
+    prop.Config(seed: 0, cases: 100, max_shrinks: 300)
+}
+
+fn below_ten(x: u64) -> Result[(), String] {
+    if x >= 10 {
+        return Error("at least ten")
+    }
+    Ok(())
+}
+
+@test
+fn threshold_shrinks_and_replays() -> Result[(), String] {
+    let g = prop.u64_in(0, int.U64_MAX)
+    let Failed(0, 0, original, 10, steps, message) = prop.check(config(), g, below_ten) else {
+        return Error("threshold not minimized")
+    }
+    let mut stream = rng.seed(0)
+    assert(original == prop.sample(mut stream, g))
+    assert(original > 10 && steps > 0 && steps <= 300 && message == "at least ten")
+    let Failed(0, 0, repeated, 10, trials, _) = prop.check(config(), g, below_ten) else {
+        return Error("seed did not replay")
+    }
+    assert(repeated == original && trials == steps)
+    Ok(())
+}
+
+@test
+fn shrink_budget_counts_rejected_trials() -> Result[(), String] {
+    for n in 0u64 .. 2 {
+        let mut cfg = config()
+        cfg.max_shrinks = n
+        let Failed(
+            _,
+            _,
+            x,
+            y,
+            steps,
+            _,
+        ) = prop.check(cfg, prop.u64_in(0, int.U64_MAX), below_ten) else {
+            return Error("missing original")
+        }
+        assert(steps == n && x == y)
+    }
+    Ok(())
+}
+
+@test
+fn signed_extremes_shrink_toward_zero() -> Result[(), String] {
+    let g = prop.i64_in(int.I64_MIN, int.I64_MAX)
+    let Failed(_, _, _, -10, _, _) = prop.check(
+        config(),
+        g,
+        fn(x: i64) -> Result[(), String] {
+            if x <= -10 {
+                return Error("negative")
+            }
+            Ok(())
+        },
+    ) else {
+        return Error("negative threshold not minimized")
+    }
+    let mut r = rng.seed(1)
+    assert(prop.sample(mut r, prop.i64_in(int.I64_MIN, int.I64_MIN)) == int.I64_MIN)
+    assert(prop.sample(mut r, prop.i64_in(int.I64_MAX, int.I64_MAX)) == int.I64_MAX)
+    Ok(())
+}
+
+@test
+fn nested_list_deletes_whole_elements() -> Result[(), String] {
+    let g = prop.list_of(prop.option_of(prop.list_of(prop.u64_in(0, 50), 0, 6)), 0, 12)
+    let Failed(
+        _,
+        _,
+        _,
+        minimal,
+        _,
+        _,
+    ) = prop.check(
+        config(),
+        g,
+        fn(xs: List[Option[List[u64]]]) -> Result[(), String] {
+            for entry in xs {
+                if let Some(ys) = entry {
+                    for n in ys {
+                        below_ten(n)?
+                    }
+                }
+            }
+            Ok(())
+        },
+    ) else {
+        return Error("missed nested list")
+    }
+    assert(minimal == [Some([10])])
+    Ok(())
+}
+
+@test
+fn constant_elements_have_empty_tapes() -> Result[(), String] {
+    let g = prop.list_of(prop.just(7u64), 1, 25)
+    let Failed(
+        _,
+        _,
+        _,
+        minimal,
+        _,
+        _,
+    ) = prop.check(
+        config(),
+        g,
+        fn(xs: List[u64]) -> Result[(), String] {
+            if list.len(xs) >= 3 {
+                return Error("too many")
+            }
+            Ok(())
+        },
+    ) else {
+        return Error("missing length failure")
+    }
+    assert(minimal == [7, 7, 7])
+    Ok(())
+}
+
+@test
+fn ascii_and_utf8_shrink_on_scalar_boundaries() -> Result[(), String] {
+    let Failed(
+        _,
+        _,
+        _,
+        ascii,
+        _,
+        _,
+    ) = prop.check(
+        config(),
+        prop.ascii(1, 20),
+        fn(s: String) -> Result[(), String] {
+            if string.byte_len(s) >= 2 {
+                return Error("two characters")
+            }
+            Ok(())
+        },
+    ) else {
+        return Error("ASCII did not shrink")
+    }
+    assert(ascii == "  ")
+    let Failed(
+        _,
+        _,
+        _,
+        utf,
+        _,
+        _,
+    ) = prop.check(
+        config(),
+        prop.utf8(0, 8),
+        fn(s: String) -> Result[(), String] {
+            let mut at: u64 = 0
+            while let Some((c, next)) = string.next_scalar(s, at) {
+                if char.to_u32(c) > 0xffff {
+                    return Error("astral")
+                }
+                at = next
+            }
+            Ok(())
+        },
+    ) else {
+        return Error("missing non-BMP text")
+    }
+    assert(utf == "\u{10000}")
+    Ok(())
+}
+
+@test
+fn bytes_and_weighted_branches() -> Result[(), String] {
+    let g = prop.one_of([(0u64, prop.bytes_of(0, 0)), (5u64, prop.bytes_of(1, 10))])
+    let Failed(
+        _,
+        _,
+        _,
+        shrunk,
+        _,
+        _,
+    ) = prop.check(
+        config(),
+        g,
+        fn(xs: Bytes) -> Result[(), String] {
+            assert(list.len(xs) >= 1)
+            for b in xs {
+                if b >= 128 {
+                    return Error("high bit")
+                }
+            }
+            Ok(())
+        },
+    ) else {
+        return Error("missed high byte")
+    }
+    assert(shrunk == [128])
+    Ok(())
+}
+
+@test
+fn mapped_pairs_and_pass_counts() -> Result[(), String] {
+    let g = prop.map(
+        prop.pair(prop.bool_(), prop.u64_in(10, 20)),
+        fn(p: (bool, u64)) -> u64 {
+            if p.0 {
+                p.1
+            } else {
+                0
+            }
+        },
+    )
+    let Passed(100) = prop.check(
+        config(),
+        g,
+        fn(n: u64) -> Result[(), String] {
+            if n == 0 || (n >= 10 && n <= 20) {
+                return Ok(())
+            }
+            Error("outside domain")
+        },
+    ) else {
+        return Error("pass count")
+    }
+    let Failed(_, _, _, 10, _, _) = prop.check(config(), g, below_ten) else {
+        return Error("lost shrink under map")
+    }
+    Ok(())
+}

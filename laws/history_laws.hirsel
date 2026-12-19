@@ -1,0 +1,102 @@
+fn versioned_history_case(seed: u64) -> Result[(), history.Violation] {
+    let mut log = history.new(seed)
+    let version = seed + 4
+    history.model(mut log, version, b"before")
+    history.model(mut log, version + 1, b"after")
+    match seed {
+        1 => {
+            let before_reconnect = history.request(log, 1, Live)
+            history.read(mut log, before_reconnect, version + 1, b"after")?
+            let reconnected = history.request(log, 1, Follower(0))
+            history.read(mut log, reconnected, version, b"before")
+        },
+        2 => {
+            history.committed(mut log, b"key", version + 1, b"reply")?
+            history.reply(mut log, 1, b"key", version + 1, Some(b"reply"))?
+            let fresh = history.request(log, 1, Fresh)
+            history.read(mut log, fresh, version, b"before")
+        },
+        3 => {
+            let live = history.request(log, 1, Live)
+            history.read(mut log, live, version + 1, b"after")?
+            history.recovered(log, version)
+        },
+        4 => {
+            history.committed(mut log, b"retry", version, b"reply")?
+            history.committed(mut log, b"retry", version + 1, b"reply")
+        },
+        5 => {
+            let placed = history.request(log, 1, Follower(version + 1))
+            history.read(mut log, placed, version, b"before")
+        },
+        6 => {
+            history.committed(mut log, b"retry", version, b"reply")?
+            history.reply(mut log, 1, b"retry", version, None)
+        },
+        7 => {
+            history.committed(mut log, b"retry", version, b"reply")?
+            history.reply(mut log, 1, b"retry", version, Some(b"another reply"))
+        },
+        8 => {
+            let live = history.request(log, 1, Live)
+            history.read(mut log, live, version, b"discarded attempt")
+        },
+        9 => {
+            history.committed(mut log, b"other", version + 1, b"reply")?
+            history.reply(mut log, 2, b"other", version + 1, Some(b"reply"))?
+            let fresh = history.request(log, 1, Fresh)
+            history.read(mut log, fresh, version, b"before")
+        },
+        10 => {
+            let bounded = history.request(log, 1, AtLeast(version + 1))
+            history.read(mut log, bounded, version, b"before")
+        },
+        _ => {
+            let pending = history.request(log, 1, Fresh)
+            history.committed(mut log, b"retry", version + 1, b"reply")?
+            history.reply(mut log, 2, b"retry", version + 1, Some(b"reply"))?
+            history.read(mut log, pending, version, b"before")?
+            let caught_up = history.request(log, 1, Follower(version + 1))
+            history.read(mut log, caught_up, version + 1, b"after")?
+            history.reply(mut log, 2, b"retry", version + 1, Some(b"reply"))?
+            history.recovered(log, version + 1)
+        },
+    }
+}
+
+fn versioned_history_anomalies() -> bool {
+    let expected: Inline[
+        history.Anomaly,
+        10,
+    ] = [
+        NonMonotone,
+        ReadYourWrites,
+        OutputGate,
+        RetryDuplicate,
+        StaleFollower,
+        RetryLost,
+        RetryResult,
+        ModelMismatch,
+        Freshness,
+        Freshness,
+    ]
+    for i in 0u64 .. 10 {
+        let seed = i + 1
+        let Error(bad) = versioned_history_case(seed) else {
+            return false
+        }
+        if bad.seed != seed || bad.anomaly != expected[i] {
+            return false
+        }
+    }
+    if let Ok(()) = versioned_history_case(11) {
+        return true
+    }
+    false
+}
+
+@test
+fn session_floors_retries_and_recovery() -> Result[(), String] {
+    assert(versioned_history_anomalies())
+    Ok(())
+}

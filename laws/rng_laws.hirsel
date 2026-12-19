@@ -1,0 +1,54 @@
+@test
+fn splitmix64_seed_zero() -> Result[(), String] {
+    let mut r = rng.seed(0)
+    let words: List[
+        u64,
+    ] = [
+        0xe220a8397b1dcdaf,
+        0x6e789e6aa1b965f4,
+        0x06c45d188009454f,
+        0xf88bb8a8724c81ec,
+        0x1b39896a51a8749b,
+        0x53cb9f0c747ea2ea,
+    ]
+    for expected in words {
+        assert(rng.next_u64(mut r) == expected)
+    }
+    Ok(())
+}
+
+@test
+fn split_advances_parent_once() -> Result[(), String] {
+    let mut parent = rng.seed(0)
+    let mut child = rng.split(mut parent)
+    let mut reference = rng.seed(0xe220a8397b1dcdaf)
+    assert(rng.next_u64(mut child) == rng.next_u64(mut reference))
+    assert(rng.next_range(mut parent, 0, int.U64_MAX) == 0x6e789e6aa1b965f4)
+    assert(rng.next_bool(mut parent))
+    Ok(())
+}
+
+@test
+fn closed_ranges_reject_biased_tail() -> Result[(), String] {
+    let mut r = rng.seed(0)
+    assert(rng.next_range(mut r, 1, 0x8000000000000001) == 0x6220a8397b1dcdaf)
+    assert(rng.next_range(mut r, 1, 0x8000000000000001) == 0x788bb8a8724c81ec)
+    assert(rng.next_range(mut r, int.U64_MAX, int.U64_MAX) == int.U64_MAX)
+    Ok(())
+}
+
+@test
+fn fisher_yates_is_a_permutation() -> Result[(), String] {
+    let mut r = rng.seed(0)
+    let mut xs: List[u64] = []
+    rng.shuffle(mut r, mut xs)
+    xs = [0]
+    rng.shuffle(mut r, mut xs)
+    assert(xs == [0])
+    xs = [0, 1, 2, 3, 4, 5]
+    rng.shuffle(mut r, mut xs)
+    assert(xs != [0, 1, 2, 3, 4, 5])
+    list.sort_ordered(mut xs)
+    assert(xs == [0, 1, 2, 3, 4, 5])
+    Ok(())
+}

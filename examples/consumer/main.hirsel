@@ -1,0 +1,61 @@
+fn threshold(n: u64) -> Result[(), String] {
+    if n >= 10 {
+        return Error("at least ten")
+    }
+    Ok(())
+}
+
+fn add(mut state: u64, n: u64) -> u64 {
+    state += n
+    state
+}
+
+pub fn main() -> Result[(), Exit] {
+    let cfg = verify.prop.Config(seed: 0, cases: 100, max_shrinks: 300)
+    let g = verify.prop.u64_in(0, 1000)
+    let Failed(_, _, _, 10, _, _) = verify.prop.check(cfg, g, threshold) else {
+        return Error(Exit(status: 1))
+    }
+    let mut stream = verify.rng.seed(0)
+    assert(verify.rng.next_u64(mut stream) == 0xe220a8397b1dcdaf)
+    let mut h: verify.lincheck.History[u64, u64] = verify.lincheck.new()
+    assert(verify.lincheck.record(mut h, Call(0, 1, 7)) == Ok(0))
+    assert(verify.lincheck.record(mut h, Return(1, 1, 7)) == Ok(0))
+    let order = verify.lincheck.check(
+        h,
+        0u64,
+        fn(state: u64, n: u64) -> (u64, u64) {
+            (state + n, state + n)
+        },
+        1,
+    )
+    assert(order == Linearizable([0]))
+    let machine: verify.model.Machine[
+        u64,
+        u64,
+        u64,
+        u64,
+    ] = verify.model.Machine(
+        init: fn() -> (u64, u64) {
+            (0, 0)
+        },
+        reference: add,
+        execute: add,
+        post: fn(n: u64, expected: u64, actual: u64) -> Result[(), String] {
+            assert(expected == actual)
+            Ok(())
+        },
+        invariant: fn(reference: u64, actual: u64) -> Result[(), String] {
+            assert(reference == actual)
+            Ok(())
+        },
+    )
+    let Passed(100) = verify.model.run_model(cfg, machine, take g, 5) else {
+        return Error(Exit(status: 2))
+    }
+    let log = verify.history.new(0)
+    let Ok(()) = verify.history.recovered(log, 0) else {
+        return Error(Exit(status: 3))
+    }
+    Ok(())
+}

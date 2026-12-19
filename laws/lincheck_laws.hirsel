@@ -1,0 +1,278 @@
+type Op = Read | Write(u64) | Cas(u64, u64)
+
+type Reply: key = Value(u64) | Written | Swapped(bool)
+
+type Event = lincheck.Event[Op, Reply]
+
+fn register(state: u64, op: Op) -> (u64, Reply) {
+    match op {
+        Read => (state, Value(state)),
+        Write(n) => (n, Written),
+        Cas(old, new) if old == state => (new, Swapped(true)),
+        Cas(_, _) => (state, Swapped(false)),
+    }
+}
+
+fn history_of[I, O](take events: List[lincheck.Event[I, O]]) -> lincheck.History[I, O] {
+    let mut h: lincheck.History[I, O] = lincheck.new()
+    for take event in take events {
+        let Ok(_) = lincheck.record(mut h, take event) else {
+            fail("unexpected invalid event")
+        }
+    }
+    take h
+}
+
+fn verify(take events: List[Event]) -> lincheck.Verdict {
+    lincheck.check(history_of(take events), 0u64, register, 1000)
+}
+
+@test
+fn overlapping_register_and_stale_observation() -> Result[(), String] {
+    let good = verify([
+        Call(0, 0, Write(100)),
+        Call(25, 1, Read),
+        Call(30, 2, Read),
+        Return(60, 2, Value(0)),
+        Return(75, 1, Value(100)),
+        Return(100, 0, Written),
+    ])
+    assert(good == Linearizable([2, 0, 1]))
+    let bad = verify([
+        Call(0, 0, Write(200)),
+        Call(10, 1, Read),
+        Return(30, 1, Value(200)),
+        Call(40, 2, Read),
+        Return(90, 2, Value(0)),
+        Return(100, 0, Written),
+    ])
+    assert(bad == NonLinearizable(6))
+    Ok(())
+}
+
+@test
+fn equal_times_overlap_but_preserve_process_order() -> Result[(), String] {
+    let good = verify([
+        Call(0, 0, Write(100)),
+        Call(25, 1, Read),
+        Call(30, 2, Read),
+        Return(30, 2, Value(0)),
+        Call(30, 3, Read),
+        Return(30, 3, Value(0)),
+        Return(75, 1, Value(100)),
+        Return(100, 0, Written),
+    ])
+    let Linearizable(path) = good else {
+        return Error("zero-duration reads rejected")
+    }
+    assert(list.len(path) == 4 && path[2] == 0 && path[3] == 1)
+    assert(
+        verify([
+            Call(1, 0, Write(1)),
+            Return(1, 0, Written),
+            Call(1, 1, Read),
+            Return(1, 1, Value(0)),
+        ])
+            == Linearizable([1, 0]),
+    )
+    assert(
+        verify([
+            Call(1, 0, Write(1)),
+            Return(1, 0, Written),
+            Call(1, 0, Read),
+            Return(1, 0, Value(0)),
+        ])
+            == NonLinearizable(4),
+    )
+    Ok(())
+}
+
+@test
+fn aba_and_conflicting_claims() -> Result[(), String] {
+    let aba = verify([
+        Call(1, 0, Write(1)),
+        Return(2, 0, Written),
+        Call(3, 0, Write(0)),
+        Return(4, 0, Written),
+        Call(5, 1, Read),
+        Return(6, 1, Value(1)),
+        Call(7, 0, Write(1)),
+        Return(8, 0, Written),
+    ])
+    assert(aba == NonLinearizable(6))
+    assert(
+        verify([
+            Call(1, 0, Write(1)),
+            Return(2, 0, Written),
+            Call(3, 0, Write(0)),
+            Return(4, 0, Written),
+            Call(5, 1, Cas(0, 9)),
+            Return(6, 1, Swapped(true)),
+        ])
+            == Linearizable([0, 1, 2]),
+    )
+    assert(
+        verify([
+            Call(1, 0, Cas(0, 1)),
+            Call(2, 1, Cas(0, 2)),
+            Return(3, 1, Swapped(true)),
+            Return(4, 0, Swapped(true)),
+        ])
+            == NonLinearizable(4),
+    )
+    Ok(())
+}
+
+@test
+fn pending_can_apply_late_or_be_omitted() -> Result[(), String] {
+    assert(verify([Call(0, 0, Write(1))]) == Linearizable([]))
+    assert(
+        verify([
+            Call(0, 0, Cas(1, 2)),
+            Call(2, 1, Write(1)),
+            Return(3, 1, Written),
+            Call(4, 1, Read),
+            Return(5, 1, Value(2)),
+        ])
+            == Linearizable([1, 0, 2]),
+    )
+    assert(
+        verify([
+            Call(0, 0, Cas(0, 1)),
+            Call(2, 1, Read),
+            Return(3, 1, Value(1)),
+            Call(4, 1, Cas(0, 2)),
+            Return(5, 1, Swapped(true)),
+        ])
+            == NonLinearizable(5),
+    )
+    Ok(())
+}
+
+@test
+fn malformed_events_do_not_change_history() -> Result[(), String] {
+    let mut h: lincheck.History[Op, Reply] = lincheck.new()
+    assert(lincheck.record(mut h, Return(9, 0, Written)) == Error(NoCall))
+    assert(lincheck.record(mut h, Call(2, 0, Write(5))) == Ok(0))
+    assert(lincheck.record(mut h, Call(8, 0, Read)) == Error(AlreadyCalling))
+    assert(lincheck.record(mut h, Return(1, 0, Written)) == Error(TimeReversed))
+    assert(lincheck.record(mut h, Return(3, 0, Written)) == Ok(0))
+    assert(lincheck.record(mut h, Return(4, 0, Written)) == Error(NoCall))
+    assert(lincheck.check(h, 0u64, register, 0) == BudgetExceeded)
+    assert(lincheck.check(h, 0u64, register, 1) == Linearizable([0]))
+    Ok(())
+}
+
+@test
+fn memo_pruning_and_multiword_call_sets() -> Result[(), String] {
+    let mut events: List[Event] = []
+    for i in 0u64 .. 8 {
+        list.push(mut events, Call(i, i, Read))
+    }
+    for i in 0u64 .. 8 {
+        list.push(mut events, Return(8 + i, i, Value(0)))
+    }
+    list.push(mut events, Call(16, 0, Read))
+    list.push(mut events, Return(17, 0, Value(1)))
+    let h = history_of(take events)
+    // Each subset tries each remaining call once, then the impossible read.
+    assert(lincheck.check(h, 0u64, register, 1024) == BudgetExceeded)
+    assert(lincheck.check(h, 0u64, register, 1025) == NonLinearizable(18))
+    let mut long: lincheck.History[Op, Reply] = lincheck.new()
+    for i in 0u64 .. 70 {
+        assert(lincheck.record(mut long, Call(i * 2, 0, Read)) == Ok(i))
+        assert(lincheck.record(mut long, Return(i * 2 + 1, 0, Value(0))) == Ok(i))
+    }
+    let Linearizable(path) = lincheck.check(long, 0u64, register, 70) else {
+        return Error("long history")
+    }
+    assert(list.len(path) == 70 && path[69] == 69)
+    Ok(())
+}
+
+type KeyOp = Put(u64, u64) | Get(u64)
+
+fn kv(state: List[u64], op: KeyOp) -> (List[u64], Reply) {
+    let mut next = clone(state)
+    match op {
+        Put(k, v) => {
+            next[k] = v
+            (take next, Written)
+        },
+        Get(k) => (take next, Value(state[k])),
+    }
+}
+
+@test
+fn independent_keys_and_state_sensitive_memo() -> Result[(), String] {
+    for read in 0u64 .. 3 {
+        let events: List[
+            lincheck.Event[KeyOp, Reply],
+        ] = [
+            Call(0, 0, Put(0, 1)),
+            Call(1, 1, Put(0, 2)),
+            Call(2, 2, Put(1, 9)),
+            Return(3, 0, Written),
+            Return(4, 1, Written),
+            Return(5, 2, Written),
+            Call(6, 3, Get(1)),
+            Return(7, 3, Value(9)),
+            Call(8, 3, Get(0)),
+            Return(9, 3, Value(read)),
+        ]
+        let initial: List[u64] = [0, 0]
+        let result = lincheck.check(history_of(take events), initial, kv, 200)
+        if read == 0 {
+            assert(result == NonLinearizable(10))
+        } else {
+            let Linearizable(path) = result else {
+                return Error("valid last write rejected")
+            }
+            assert(path[3] == 3 && path[4] == 4)
+        }
+    }
+    Ok(())
+}
+
+type QueueOp = Enqueue(u64) | Dequeue
+
+fn queue(state: List[u64], op: QueueOp) -> (List[u64], Option[u64]) {
+    let mut next = clone(state)
+    match op {
+        Enqueue(x) => {
+            list.push(mut next, x)
+            (take next, None)
+        },
+        Dequeue if list.len(next) > 0 => {
+            let head = list.remove(mut next, 0)
+            (take next, Some(head))
+        },
+        Dequeue => (take next, None),
+    }
+}
+
+@test
+fn queue_fifo_and_duplicate_removal() -> Result[(), String] {
+    for last in 1u64 .. 3 {
+        let events: List[
+            lincheck.Event[QueueOp, Option[u64]],
+        ] = [
+            Call(1, 0, Enqueue(1)),
+            Call(2, 1, Enqueue(2)),
+            Return(3, 1, None),
+            Return(4, 0, None),
+            Call(5, 0, Dequeue),
+            Return(6, 0, Some(2)),
+            Call(7, 1, Dequeue),
+            Return(8, 1, Some(last)),
+        ]
+        let initial: List[u64] = []
+        let result = lincheck.check(history_of(take events), initial, queue, 100)
+        if last == 1 {
+            assert(result == Linearizable([1, 0, 2, 3]))
+        } else {
+            assert(result == NonLinearizable(8))
+        }
+    }
+    Ok(())
+}

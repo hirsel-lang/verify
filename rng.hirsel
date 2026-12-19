@@ -1,0 +1,47 @@
+pub opaque type Rng {
+    state: u64
+}
+
+pub fn seed(value: u64) -> Rng noalloc {
+    Rng(state: value)
+}
+
+pub fn next_u64(mut r: Rng) -> u64 noalloc {
+    r.state = int.wrapping_add(r.state, 0x9e3779b97f4a7c15)
+    let a = int.wrapping_mul(r.state ^ (r.state >> 30), 0xbf58476d1ce4e5b9)
+    let b = int.wrapping_mul(a ^ (a >> 27), 0x94d049bb133111eb)
+    b ^ (b >> 31)
+}
+
+/// Uniform over the closed interval, including the full word range.
+pub fn next_range(mut r: Rng, lo: u64, hi: u64) -> u64 noalloc {
+    assert(lo <= hi)
+    let width = int.wrapping_add(hi - lo, 1)
+    if width == 0 {
+        return next_u64(mut r)
+    }
+    let reject = (int.U64_MAX - width + 1) % width
+    loop {
+        let word = next_u64(mut r)
+        if word >= reject {
+            return lo + word % width
+        }
+    }
+}
+
+pub fn next_bool(mut r: Rng) -> bool noalloc {
+    next_u64(mut r) & 1 != 0
+}
+
+/// Advance the parent by one word and seed a child with that word.
+pub fn split(mut r: Rng) -> Rng noalloc {
+    seed(next_u64(mut r))
+}
+
+pub fn shuffle[T](mut r: Rng, mut values: List[T]) noalloc {
+    let mut n = list.len(values)
+    while n > 1 {
+        n -= 1
+        list.swap(mut values, n, next_range(mut r, 0, n))
+    }
+}

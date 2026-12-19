@@ -1,0 +1,226 @@
+/// Events are (logical time, process, payload). Each process has at most one open call.
+pub type Event[I, O] = Call(u64, u64, I) | Return(u64, u64, O)
+
+pub type Invalid: key = TimeReversed | AlreadyCalling | NoCall
+
+type Completion[O] = Returned(u64, O, u64) | Pending
+
+type Operation[I, O] {
+    invoked: u64,
+    previous: Option[u64],
+    input: I,
+    completion: Completion[O]
+}
+
+pub opaque type History[I, O] {
+    rows: List[Operation[I, O]],
+    last: Map[u64, u64],
+    time: u64,
+    count: u64
+}
+
+pub fn new[I, O]() -> History[I, O] {
+    History(rows: list.new(), last: map.new(), time: 0, count: 0)
+}
+
+/// Return the zero-based call ordinal for either event. Invalid events are refused atomically.
+pub fn record[I, O](mut h: History[I, O], take event: Event[I, O]) -> Result[u64, Invalid] {
+    let (time, process) = match event {
+        Call(t, p, _) => (t, p),
+        Return(t, p, _) => (t, p),
+    }
+    if time < h.time {
+        return Error(TimeReversed)
+    }
+    let previous: Option[u64] = match map.get(h.last, process) {
+        Some(i) => Some(i),
+        None => None,
+    }
+    let index = match take event {
+        Call(_, _, take input) => {
+            if let Some(i) = previous {
+                if let Pending = h.rows[i].completion {
+                    return Error(AlreadyCalling)
+                }
+            }
+            let at = list.len(h.rows)
+            list.reserve(mut h.rows, 1)
+            map.insert(mut h.last, process, at)
+            list.push(
+                mut h.rows,
+                Operation(invoked: time, previous, input: take input, completion: Pending),
+            )
+            at
+        },
+        Return(_, _, take output) => {
+            let Some(i) = previous else {
+                return Error(NoCall)
+            }
+            let Pending = h.rows[i].completion else {
+                return Error(NoCall)
+            }
+            h.rows[i].completion = Returned(time, take output, h.count + 1)
+            i
+        },
+    }
+    h.time = time
+    h.count += 1
+    Ok(index)
+}
+
+/// Success carries call ordinals. Failure carries a sufficient prefix length in events.
+pub type Verdict: key = Linearizable(List[u64]) | NonLinearizable(u64) | BudgetExceeded
+
+type Frame[S: key] {
+    state: Option[S],
+    next: u64
+}
+
+// For n operations, invocation slots are 0..n, return slots are n..2*n,
+// and 2*n is the sentinel. Sorting by (time, slot) makes equal times overlap.
+fn event_links[I, O](rows: List[Operation[I, O]]) -> (List[(u64, u64)], u64) {
+    let n = list.len(rows)
+    let end = 2 * n
+    let mut events: List[(u64, u64)] = list.new()
+    let mut completed: u64 = 0
+    for i in 0 .. n {
+        let op = view rows[i]
+        list.push(mut events, (op.invoked, i))
+        if let Returned(at, _, _) = op.completion {
+            list.push(mut events, (at, n + i))
+            completed += 1
+        }
+    }
+    list.sort_ordered(mut events)
+    let mut links: List[(u64, u64)] = list.new()
+    list.fill(mut links, end + 1, (end, end))
+    let mut prev = end
+    for (_, slot) in events {
+        links[slot].0 = prev
+        links[prev].1 = slot
+        prev = slot
+    }
+    links[end].0 = prev
+    (take links, completed)
+}
+
+fn unlink(mut links: List[(u64, u64)], at: u64) noalloc {
+    let (prev, next) = links[at]
+    links[prev].1 = next
+    links[next].0 = prev
+}
+
+fn relink(mut links: List[(u64, u64)], at: u64) noalloc {
+    let (prev, next) = links[at]
+    links[prev].1 = at
+    links[next].0 = at
+}
+
+fn toggle(mut picked: List[u64], index: u64) noalloc {
+    let word = index / 64
+    picked[word] = picked[word] ^ (1u64 << int.truncate(index % 64))
+}
+
+fn blocked(picked: List[u64], previous: Option[u64]) -> bool noalloc {
+    if let Some(i) = previous {
+        return picked[i / 64] & (1u64 << int.truncate(i % 64)) == 0
+    }
+    false
+}
+
+/// One step tries one candidate. A pending call can be omitted or linearized after invocation.
+pub fn check[S: key, I, O: key](
+    h: History[I, O],
+    initial: S,
+    step: scoped[view] fn(S, I) -> (S, O),
+    budget: u64,
+) -> Verdict {
+    let (take chain, total) = event_links(h.rows)
+    let mut path: List[u64] = list.new()
+    if total == 0 {
+        return Linearizable(take path)
+    }
+    let mut links = take chain
+    let n = list.len(h.rows)
+    let end = 2 * n
+    let mut remaining = total
+    let mut stack: List[Frame[S]] = list.new()
+    list.push(mut stack, Frame(state: None, next: links[end].1))
+    let mut picked: List[u64] = list.filled((n - 1) / 64 + 1, 0u64)
+    let mut memo: Map[List[u64], u64] = map.new()
+    let mut states: List[Map[S, ()]] = list.new()
+    let mut steps: u64 = 0
+    let mut prefix: u64 = 0
+    loop {
+        let depth = list.len(path)
+        let candidate = stack[depth].next
+        if candidate < n {
+            if steps == budget {
+                return BudgetExceeded
+            }
+            steps += 1
+            stack[depth].next = links[candidate].1
+            let op = view h.rows[candidate]
+            if blocked(picked, op.previous) {
+                continue
+            }
+            let (take next, take output) = match stack[depth].state {
+                Some(state) => step(state, op.input),
+                None => step(initial, op.input),
+            }
+            let definite = match op.completion {
+                Returned(_, observed, count) => {
+                    // A long-running candidate's result may rule out an earlier explanation.
+                    prefix = order.max(prefix, count)
+                    if output != observed {
+                        continue
+                    }
+                    true
+                },
+                Pending => false,
+            }
+            if definite && remaining == 1 {
+                list.push(mut path, candidate)
+                return Linearizable(take path)
+            }
+            toggle(mut picked, candidate)
+            if let Some(i) = map.get(memo, picked) {
+                if map.contains(states[i], next) {
+                    toggle(mut picked, candidate)
+                    continue
+                }
+            }
+            unlink(mut links, candidate)
+            if definite {
+                unlink(mut links, n + candidate)
+                remaining -= 1
+            }
+            list.push(mut path, candidate)
+            list.push(mut stack, Frame(state: Some(take next), next: links[end].1))
+        } else {
+            // No call after the first outstanding return can go next.
+            let Some(entered) = list.pop(mut path) else {
+                return NonLinearizable(prefix)
+            }
+            let Some(Frame(state: Some(take state), ..)) = list.pop(mut stack) else {
+                fail("missing search frame")
+            }
+            let slot: u64 = match map.get(memo, picked) {
+                Some(i) => i,
+                None => {
+                    let i = list.len(states)
+                    map.insert(mut memo, clone(picked), i)
+                    list.push(mut states, map.new())
+                    i
+                },
+            }
+            map.insert(mut states[slot], take state, ())
+            toggle(mut picked, entered)
+            if let Returned(_, _, _) = h.rows[entered].completion {
+                relink(mut links, n + entered)
+                remaining += 1
+            }
+            relink(mut links, entered)
+        }
+    }
+}

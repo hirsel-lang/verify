@@ -1,0 +1,337 @@
+pub type Config {
+    seed: u64,
+    cases: u64,
+    max_shrinks: u64
+}
+
+pub type Outcome[T] = Passed(u64) | Failed(u64, u64, T, T, u64, String)
+
+type Shape = Scalar(u64) | Series(u64, List[u64]) | Branch
+
+type Choice {
+    value: u64,
+    shape: Shape
+}
+
+type Source {
+    stream: rng.Rng,
+    replay: List[u64],
+    tape: List[Choice]
+}
+
+pub opaque type Gen[T] {
+    draw: own fn(mut Source) -> T
+}
+
+fn source(take stream: rng.Rng, take replay: List[u64]) -> Source {
+    Source(stream: take stream, replay: take replay, tape: list.new())
+}
+
+fn choose(mut s: Source, lo: u64, hi: u64, take shape: Shape) -> u64 {
+    let i = list.len(s.tape)
+    let value = if i < list.len(s.replay) {
+        s.replay[i]
+    } else {
+        rng.next_range(mut s.stream, lo, hi)
+    }
+    assert(lo <= value && value <= hi)
+    list.push(mut s.tape, Choice(value, shape: take shape))
+    value
+}
+
+pub fn just[T: plain + inert](value: T) -> Gen[T] {
+    Gen(
+        draw: fn(mut s: Source) -> T {
+            clone(value)
+        },
+    )
+}
+
+pub fn map[A, B](take g: Gen[A], take transform: own fn(A) -> B) -> Gen[B] {
+    Gen(
+        draw: fn(mut s: Source) -> B {
+            let value = g.draw(mut s)
+            transform(value)
+        },
+    )
+}
+
+pub fn pair[A, B](take a: Gen[A], take b: Gen[B]) -> Gen[(A, B)] {
+    Gen(
+        draw: fn(mut s: Source) -> (A, B) {
+            let left = a.draw(mut s)
+            (take left, b.draw(mut s))
+        },
+    )
+}
+
+pub fn bool_() -> Gen[bool] {
+    Gen(
+        draw: fn(mut s: Source) -> bool {
+            choose(mut s, 0, 1, Scalar(0)) == 1
+        },
+    )
+}
+
+pub fn u64_in(lo: u64, hi: u64) -> Gen[u64] {
+    assert(lo <= hi)
+    Gen(
+        draw: fn(mut s: Source) -> u64 {
+            choose(mut s, lo, hi, Scalar(lo))
+        },
+    )
+}
+
+const SIGN_BIT: u64 = 0x8000000000000000
+
+fn signed_rank(x: i64) -> u64 noalloc {
+    if x < 0 {
+        int.narrow(x - int.I64_MIN)
+    } else {
+        let n: u64 = int.narrow(x)
+        SIGN_BIT + n
+    }
+}
+
+fn signed_value(rank: u64) -> i64 noalloc {
+    if rank < SIGN_BIT {
+        let n: i64 = int.narrow(rank)
+        int.I64_MIN + n
+    } else {
+        int.narrow(rank - SIGN_BIT)
+    }
+}
+
+pub fn i64_in(lo: i64, hi: i64) -> Gen[i64] {
+    assert(lo <= hi)
+    let first = signed_rank(lo)
+    let last = signed_rank(hi)
+    let origin = order.max(first, order.min(SIGN_BIT, last))
+    Gen(
+        draw: fn(mut s: Source) -> i64 {
+            signed_value(choose(mut s, first, last, Scalar(origin)))
+        },
+    )
+}
+
+pub fn list_of[T](take g: Gen[T], min: u64, max: u64) -> Gen[List[T]] {
+    assert(min <= max)
+    Gen(
+        draw: fn(mut s: Source) -> List[T] {
+            let at = list.len(s.tape)
+            let n = choose(mut s, min, max, Branch)
+            let mut offsets: List[u64] = [at + 1]
+            let mut values: List[T] = list.new()
+            for _i in 0 .. n {
+                list.push(mut values, g.draw(mut s))
+                list.push(mut offsets, list.len(s.tape))
+            }
+            s.tape[at].shape = Series(min, take offsets)
+            take values
+        },
+    )
+}
+
+pub fn option_of[T](take g: Gen[T]) -> Gen[Option[T]] {
+    Gen(
+        draw: fn(mut s: Source) -> Option[T] {
+            let at = list.len(s.tape)
+            if choose(mut s, 0, 1, Branch) == 0 {
+                return None
+            }
+            let value = g.draw(mut s)
+            let end = list.len(s.tape)
+            s.tape[at].shape = Series(0, [at + 1, end])
+            Some(take value)
+        },
+    )
+}
+
+/// The selected generator owns the shrink domain. Zero weights are skipped.
+pub fn one_of[T](take choices: List[(u64, Gen[T])]) -> Gen[T] {
+    let mut total: u64 = 0
+    for (weight, _) in choices {
+        assert(weight <= int.U64_MAX - total)
+        total += weight
+    }
+    assert(total > 0)
+    let last = total - 1
+    Gen(
+        draw: fn(mut s: Source) -> T {
+            let mut slot = choose(mut s, 0, last, Branch)
+            for (weight, g) in choices {
+                if slot < weight {
+                    return g.draw(mut s)
+                }
+                slot -= weight
+            }
+            fail("unreachable weight")
+        },
+    )
+}
+
+pub fn bytes_of(min: u64, max: u64) -> Gen[Bytes] {
+    list_of(
+        map(
+            u64_in(0, 255),
+            fn(n: u64) -> u8 {
+                int.narrow(n)
+            },
+        ),
+        min,
+        max,
+    )
+}
+
+fn text(codes: List[u64]) -> String {
+    let mut out = string.new()
+    for rank in codes {
+        let code = if rank >= 0xd800 {
+            rank + 0x800
+        } else {
+            rank
+        }
+        string.push_char(mut out, option.unwrap(char.from_u32(int.narrow(code))))
+    }
+    take out
+}
+
+pub fn ascii(min: u64, max: u64) -> Gen[String] {
+    map(list_of(u64_in(32, 126), min, max), text)
+}
+
+pub fn utf8(min: u64, max: u64) -> Gen[String] {
+    map(list_of(u64_in(0, 0x10f7ff), min, max), text)
+}
+
+pub fn sample[T](mut stream: rng.Rng, g: Gen[T]) -> T {
+    let mut s = source(rng.split(mut stream), list.new())
+    g.draw(mut s)
+}
+
+type Best {
+    tape: List[Choice],
+    message: String,
+    steps: u64
+}
+
+fn values(tape: List[Choice], from: u64, until: u64) -> List[u64] {
+    let mut result: List[u64] = list.new()
+    for i in 0 .. list.len(tape) {
+        if i < from || i >= until {
+            list.push(mut result, tape[i].value)
+        }
+    }
+    take result
+}
+
+fn without_chunk(tape: List[Choice], i: u64, start: u64, width: u64) -> List[u64] {
+    let Series(_, offsets) = tape[i].shape else {
+        fail("missing element boundaries")
+    }
+    values(tape, offsets[start], offsets[start + width])
+}
+
+fn attempt[T](
+    mut best: Best,
+    g: Gen[T],
+    law: scoped[view] fn(T) -> Result[(), String],
+    take trial: List[u64],
+) -> bool {
+    best.steps += 1
+    let mut s = source(rng.seed(0), take trial)
+    let input = g.draw(mut s)
+    assert(list.len(s.replay) == list.len(s.tape))
+    if let Error(take message) = law(input) {
+        best.tape = replace(mut s.tape, list.new())
+        best.message = take message
+        return true
+    }
+    false
+}
+
+fn shrink[T](
+    mut best: Best,
+    g: Gen[T],
+    law: scoped[view] fn(T) -> Result[(), String],
+    budget: u64,
+) {
+    while best.steps < budget {
+        let mut improved = false
+        for i in 0 .. list.len(best.tape) {
+            let x = best.tape[i].value
+            match best.tape[i].shape {
+                Branch => {},
+                Scalar(target) => {
+                    let mut delta = order.max(x, target) - order.min(x, target)
+                    while delta > 0 && best.steps < budget {
+                        let mut trial = values(best.tape, 0, 0)
+                        trial[i] = if x < target {
+                            x + delta
+                        } else {
+                            x - delta
+                        }
+                        if attempt(mut best, g, law, take trial) {
+                            improved = true
+                            break
+                        }
+                        delta /= 2
+                    }
+                },
+                Series(min, _) => {
+                    let mut width = x - min
+                    while width > 0 && !improved && best.steps < budget {
+                        let mut start: u64 = 0
+                        while start <= x - width && best.steps < budget {
+                            let mut trial = without_chunk(best.tape, i, start, width)
+                            trial[i] = x - width
+                            if attempt(mut best, g, law, take trial) {
+                                improved = true
+                                break
+                            }
+                            start += width
+                        }
+                        width /= 2
+                    }
+                },
+            }
+            if improved || best.steps == budget {
+                break
+            }
+        }
+        if !improved {
+            break
+        }
+    }
+}
+
+pub fn check[T](
+    cfg: Config,
+    g: Gen[T],
+    law: scoped[view] fn(T) -> Result[(), String],
+) -> Outcome[T] {
+    let mut stream = rng.seed(cfg.seed)
+    for index in 0 .. cfg.cases {
+        let mut s = source(rng.split(mut stream), list.new())
+        let original = g.draw(mut s)
+        if let Error(take message) = law(original) {
+            let mut best = Best(
+                tape: replace(mut s.tape, list.new()),
+                message: take message,
+                steps: 0,
+            )
+            shrink(mut best, g, law, cfg.max_shrinks)
+            let mut replay = source(rng.seed(0), values(best.tape, 0, 0))
+            let shrunk = g.draw(mut replay)
+            return Failed(
+                cfg.seed,
+                index,
+                take original,
+                take shrunk,
+                best.steps,
+                replace(mut best.message, string.new()),
+            )
+        }
+    }
+    Passed(cfg.cases)
+}
