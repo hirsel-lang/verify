@@ -1,10 +1,9 @@
 name: Package laws
-
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
-    tags: ['v*']
   schedule:
     - cron: '38 3 * * *'
   workflow_dispatch:
@@ -18,6 +17,47 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
-      checks: tools/check-packed
+      paths: |-
+        .
+      tests: |-
+        .
+      required: |-
+        hirsel.ai/verify@1/lincheck_laws/porcupine_jepsen_histories
+        hirsel.ai/verify@1/lincheck_laws/porcupine_partitioned_kv
+        hirsel.ai/verify@1/lincheck_laws/porcupine_sets_and_stale_instant_reads
+      floors: '{".":36}'
+      corpus: |-
+        .
+      corpus-required: |-
+        hirsel.ai/verify@1/lincheck_laws/porcupine_jepsen_histories
+        hirsel.ai/verify@1/lincheck_laws/porcupine_partitioned_kv
+        hirsel.ai/verify@1/lincheck_laws/porcupine_sets_and_stale_instant_reads
+      corpus-floors: '{".":36}'
+
+  consumer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: hirsel-lang/testing
+          ref: e82aaa27265429971bf8fc318b0d6753abcafad3
+          path: ci-testing
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
+      - name: Run the packed consumer and check its authority
+        run: |
+          hirsel run ci-testing/tools/consumer --frozen --dir . -- init source/examples/consumer
+          hirsel pack source --frozen -o consumer/verify.hpkg > consumer/VERIFY.pack
+          hirsel run ci-testing/tools/consumer --frozen --dir consumer -- stage VERIFY
+          hirsel lock consumer
+          hirsel build consumer --frozen -o check-consumer
+          ./check-consumer
+          hirsel audit consumer --frozen --json > consumer/audit.json
+          hirsel run ci-testing/tools/consumer --frozen --dir consumer -- audit verify

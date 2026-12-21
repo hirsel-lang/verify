@@ -276,3 +276,65 @@ fn queue_fifo_and_duplicate_removal() -> Result[(), String] {
     }
     Ok(())
 }
+
+type SetOp = Add(u64) | Observe | Unknown
+
+fn set_step(state: List[u64], op: SetOp) -> (List[u64], List[u64]) {
+    match op {
+        Add(x) => {
+            let mut next = clone(state)
+            if !std.list.contains(next, x) {
+                list.push(mut next, x)
+                list.sort_ordered(mut next)
+            }
+            (take next, [])
+        },
+        Observe => (clone(state), clone(state)),
+        Unknown => (clone(state), []),
+    }
+}
+
+@test
+fn porcupine_sets_and_stale_instant_reads() -> Result[(), String] {
+    let NonLinearizable(
+        _,
+    ) = verify([
+        Call(0, 0, Write(200)),
+        Call(10, 1, Read),
+        Return(10, 1, Value(200)),
+        Call(10, 2, Read),
+        Return(10, 2, Value(200)),
+        Call(40, 3, Read),
+        Return(90, 3, Value(0)),
+        Return(100, 0, Written),
+    ]) else {
+        fail("instant reads preceded a stale read")
+    }
+    let cases: List[
+        (u64, SetOp, List[u64], bool),
+    ] = [
+        (0u64, Observe, [100u64], true),
+        (110, Observe, [100, 110], true),
+        (110, Unknown, [], true),
+        (110, Observe, [100, 100, 110], false),
+    ]
+    for (n, read, observed, valid) in cases {
+        let h: lincheck.History[
+            SetOp,
+            List[u64],
+        ] = history_of([
+            Call(0, 0, Add(100)),
+            Call(1, 1, Add(n)),
+            Call(2, 2, clone(read)),
+            Return(3, 2, clone(observed)),
+            Return(4, 1, []),
+            Return(5, 0, []),
+        ])
+        match lincheck.check(h, [], set_step, 1000) {
+            Linearizable(_) => assert(valid),
+            NonLinearizable(_) => assert(!valid),
+            BudgetExceeded => fail("set search exhausted"),
+        }
+    }
+    Ok(())
+}

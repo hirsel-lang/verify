@@ -18,6 +18,7 @@ pkg_v1.Package(
             ("laws/rng_laws.hirsel", "rng_laws"),
             ("laws/prop_laws.hirsel", "prop_laws"),
             ("laws/lincheck_laws.hirsel", "lincheck_laws"),
+            ("laws/porcupine.hirsel", "lincheck_laws"),
             ("laws/model_laws.hirsel", "model_laws"),
             ("laws/history_laws.hirsel", "history_laws"),
         ],

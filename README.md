@@ -112,9 +112,27 @@ hirsel fmt --check .
 hirsel check .
 hirsel test . --rerun
 hirsel audit --frozen
-tools/check-packed
 ```
 
-The last command packs the library, runs a separate consumer against that
-archive and checks its frozen audit for empty authority and function-only
-carried values. See [NOTICES.md](NOTICES.md) for algorithm and source credits.
+The [packed consumer job](.github/workflows/laws.yml) runs a separate
+consumer against this archive and checks its frozen audit for empty authority
+and function-only carried values. See [NOTICES.md](NOTICES.md) for licenses.
+
+## Linearizability fixtures
+
+Porcupine at `97cd067defd99df172053ba7f4ca5bbae57fe446` supplies the
+expected verdicts in `porcupine_test.go`. The 102 named Jepsen histories
+contain 17,046 events. 23 are legal and 79 illegal. The input file for
+etcd_095 has no test verdict and is excluded. Its [Jepsen source](https://github.com/ahorn/linearizability-checker)
+is credited by the upstream test data. Indeterminate writes and swaps stay
+pending. A timed-out read supplies no observation.
+
+The six key-value histories contain 9,148 events. Each client count
+(1, 10 and 50) has a legal and an illegal history. They run by independent
+key, as in the upstream partitioned checker. A state that cannot prefix any
+observed value stays unobservable until the next overwrite. This equivalence
+keeps concurrent append permutations within the test budget. Search exhaustion
+always fails. The suite also checks four set histories, two instantaneous
+histories and the two register histories. Go-specific cancellation, partition
+scheduling, nondeterministic model wrappers and visualization are outside the
+deterministic checker API.
