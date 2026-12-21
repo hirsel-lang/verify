@@ -110,7 +110,7 @@ Use deterministic, capability-free callbacks for reproducible checks.
 ```sh
 hirsel fmt --check .
 hirsel check .
-hirsel test . --rerun
+hirsel test . --all --rerun
 hirsel audit --frozen
 ```
 
