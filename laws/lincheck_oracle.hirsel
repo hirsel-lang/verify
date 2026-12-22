@@ -85,7 +85,8 @@ fn legal(rows: List[Small], path: List[u64], limit: u64) -> bool {
 
 /// Over random register histories of up to seven calls, a verdict is Linearizable exactly
 /// when some order explains the replies. The order returned is one, and the events a
-/// refusal names cannot be explained on their own.
+/// refusal names cannot be explained on their own. Up to 130 settled writes come first, so
+/// the open calls fall on every position of the checker's 64-bit words.
 @test
 fn verdicts_match_every_order() -> Result[(), String] {
     let mut accepted = 0u64
@@ -98,6 +99,12 @@ fn verdicts_match_every_order() -> Result[(), String] {
         let mut open: List[Option[u64]] = list.filled(4, None)
         let mut state = 0u64
         let mut time = 0u64
+        let settled_calls = seed % 131
+        for i in 0u64 .. settled_calls {
+            let _ = lincheck.record(mut h, Call(time, 0, Write(0)))
+            assert(lincheck.record(mut h, Return(time + 1, 0, Written)) == Ok(i))
+            time += 2
+        }
         let mut events = 0u64
         for _ in 0u64 .. 2 * calls {
             // Equal times overlap across processes.
@@ -118,7 +125,10 @@ fn verdicts_match_every_order() -> Result[(), String] {
                 }
                 rows[i].returned = Some((time, events))
                 rows[i].reply = clone(reply)
-                assert(lincheck.record(mut h, Return(time, process, take reply)) == Ok(i))
+                assert(
+                    lincheck.record(mut h, Return(time, process, take reply))
+                        == Ok(settled_calls + i),
+                )
                 open[process] = None
             } else {
                 if list.len(rows) == calls {
@@ -148,7 +158,15 @@ fn verdicts_match_every_order() -> Result[(), String] {
         }
         let expected = explains(rows, 0, 0, events)
         match lincheck.check(h, 0u64, register, 1000000) {
-            Linearizable(path) => {
+            Linearizable(whole) => {
+                let mut path: List[u64] = []
+                for at in 0 .. list.len(whole) {
+                    if at < settled_calls {
+                        assert(whole[at] == at)
+                    } else {
+                        list.push(mut path, whole[at] - settled_calls)
+                    }
+                }
                 if !expected {
                     return Error("seed \(seed): accepted a history that no order explains")
                 }
@@ -157,7 +175,8 @@ fn verdicts_match_every_order() -> Result[(), String] {
                 }
                 accepted += 1
             },
-            NonLinearizable(count) => {
+            NonLinearizable(all) => {
+                let count = all - 2 * settled_calls
                 if expected {
                     return Error("seed \(seed): refused a history that some order explains")
                 }

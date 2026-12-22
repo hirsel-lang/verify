@@ -72,7 +72,14 @@ memoizes exhausted pairs of call set and model state.
 - `BudgetExceeded` is inconclusive. The budget counts candidate attempts.
   It does not bound the cost of the caller's step function.
 
+When the number of calls open at once is bounded, each step costs the same however
+long the history is. A call that never returns keeps the steps after it growing.
+The [benchmark](bench/README.md) measures histories of up to 64,000 calls.
+
 See the [register, key-value and FIFO laws](laws/lincheck_laws.hirsel).
+The [exhaustive laws](laws/lincheck_oracle.hirsel) compare 20,000 short random
+histories with every possible order. Another compares `model.leads_to` with
+[every set of states](laws/liveness_oracle.hirsel) of 5,999 small graphs.
 For versioned services, `history` separately checks session floors,
 freshness, idempotent replies and recovery against modeled committed values.
 Capture a request at invocation, then pass it to `history.read` on delivery.

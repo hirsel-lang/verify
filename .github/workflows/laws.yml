@@ -60,7 +60,9 @@ jobs:
         hirsel.ai/verify@1/rng_laws/fisher_yates_is_a_permutation
         hirsel.ai/verify@1/rng_laws/split_advances_parent_once
         hirsel.ai/verify@1/rng_laws/splitmix64_seed_zero
-      floors: '{".":36}'
+        hirsel.ai/verify@1/lincheck_laws/verdicts_match_every_order
+        hirsel.ai/verify@1/model_laws/liveness_matches_every_state_set
+      floors: '{".":38}'
       corpus: |-
         .
       corpus-required: |-
@@ -100,7 +102,9 @@ jobs:
         hirsel.ai/verify@1/rng_laws/fisher_yates_is_a_permutation
         hirsel.ai/verify@1/rng_laws/split_advances_parent_once
         hirsel.ai/verify@1/rng_laws/splitmix64_seed_zero
-      corpus-floors: '{".":36}'
+        hirsel.ai/verify@1/lincheck_laws/verdicts_match_every_order
+        hirsel.ai/verify@1/model_laws/liveness_matches_every_state_set
+      corpus-floors: '{".":38}'
 
   consumer:
     runs-on: ubuntu-24.04
