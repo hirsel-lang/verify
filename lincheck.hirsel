@@ -116,14 +116,37 @@ fn relink(mut links: List[(u64, u64)], at: u64) noalloc {
     links[next].0 = at
 }
 
-fn toggle(mut picked: List[u64], index: u64) noalloc {
-    let word = index / 64
-    picked[word] = picked[word] ^ (1u64 << int.truncate(index % 64))
+// Every word before `low` is full and every word from `high` on is empty, so the words
+// between them, with `low`, identify the set. That span follows the calls open at once,
+// not the length of the history.
+type Picked {
+    words: List[u64],
+    low: u64,
+    high: u64,
 }
 
-fn blocked(picked: List[u64], previous: Option[u64]) -> bool noalloc {
+fn toggle(mut picked: Picked, index: u64) noalloc {
+    let word = index / 64
+    picked.words[word] = picked.words[word] ^ (1u64 << int.truncate(index % 64))
+    picked.low = order.min(picked.low, word)
+    while picked.low < list.len(picked.words) && picked.words[picked.low] == int.U64_MAX {
+        picked.low += 1
+    }
+    picked.high = order.max(picked.high, word + 1)
+    while picked.high > 0 && picked.words[picked.high - 1] == 0 {
+        picked.high -= 1
+    }
+}
+
+fn identify(mut key: List[u64], picked: Picked) {
+    list.clear(mut key)
+    list.push(mut key, picked.low)
+    list.append(mut key, list.slice(picked.words, picked.low, picked.high))
+}
+
+fn blocked(picked: Picked, previous: Option[u64]) -> bool noalloc {
     if let Some(i) = previous {
-        return picked[i / 64] & (1u64 << int.truncate(i % 64)) == 0
+        return picked.words[i / 64] & (1u64 << int.truncate(i % 64)) == 0
     }
     false
 }
@@ -146,7 +169,8 @@ pub fn check[S: key, I, O: key](
     let mut remaining = total
     let mut stack: List[Frame[S]] = list.new()
     list.push(mut stack, Frame(state: None, next: links[end].1))
-    let mut picked: List[u64] = list.filled((n - 1) / 64 + 1, 0u64)
+    let mut picked = Picked(words: list.filled((n - 1) / 64 + 1, 0u64), low: 0, high: 0)
+    let mut key: List[u64] = list.new()
     let mut memo: Map[List[u64], u64] = map.new()
     let mut states: List[Map[S, ()]] = list.new()
     let mut steps: u64 = 0
@@ -184,7 +208,8 @@ pub fn check[S: key, I, O: key](
                 return Linearizable(take path)
             }
             toggle(mut picked, candidate)
-            if let Some(i) = map.get(memo, picked) {
+            identify(mut key, picked)
+            if let Some(i) = map.get(memo, key) {
                 if map.contains(states[i], next) {
                     toggle(mut picked, candidate)
                     continue
@@ -205,11 +230,12 @@ pub fn check[S: key, I, O: key](
             let Some(Frame(state: Some(take state), ..)) = list.pop(mut stack) else {
                 fail("missing search frame")
             }
-            let slot: u64 = match map.get(memo, picked) {
+            identify(mut key, picked)
+            let slot: u64 = match map.get(memo, key) {
                 Some(i) => i,
                 None => {
                     let i = list.len(states)
-                    map.insert(mut memo, clone(picked), i)
+                    map.insert(mut memo, clone(key), i)
                     list.push(mut states, map.new())
                     i
                 },
