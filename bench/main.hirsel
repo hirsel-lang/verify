@@ -1,0 +1,94 @@
+// Time of verify.lincheck.check against history length. Each history comes from a real
+// register that applies a call at a random moment while it is open, so it is legal by
+// construction; the `bad` rows append a read of a value nobody wrote, which the checker
+// has to refuse. One client gives a sequential history, ten overlap.
+type Op = Read | Write(u64)
+
+fn register(state: u64, op: Op) -> (u64, u64) {
+    match op {
+        Read => (state, state),
+        Write(n) => (n, 0),
+    }
+}
+
+type Open {
+    op: Op,
+    reply: Option[u64]
+}
+
+fn history(calls: u64, clients: u64, bad: bool) -> verify.lincheck.History[Op, u64] {
+    let mut g = std.rand.new(calls, clients)
+    let mut h: verify.lincheck.History[Op, u64] = verify.lincheck.new()
+    let mut open: List[Option[Open]] = list.new()
+    for _ in 0u64 .. clients {
+        list.push(mut open, None)
+    }
+    let mut state = 0u64
+    let mut time = 0u64
+    let mut begun = 0u64
+    let mut ended = 0u64
+    while ended < calls {
+        time += 1
+        let p = std.rand.below(mut g, clients)
+        let mut returned: Option[u64] = None
+        let mut idle = false
+        if let Some(call) = open[p] {
+            if let Some(reply) = call.reply {
+                returned = Some(reply)
+            }
+        } else {
+            idle = true
+        }
+        if idle {
+            if begun < calls {
+                begun += 1
+                let op: Op = if std.rand.below(mut g, 2) == 0 {
+                    Read
+                } else {
+                    Write(begun)
+                }
+                let _ = option
+                    .unwrap(result.ok(verify.lincheck.record(mut h, Call(time, p, clone(op)))))
+                open[p] = Some(Open(op: take op, reply: None))
+            }
+        } else if let Some(reply) = returned {
+            let _ = option.unwrap(result.ok(verify.lincheck.record(mut h, Return(time, p, reply))))
+            open[p] = None
+            ended += 1
+        } else {
+            let Some(take call) = replace(mut open[p], None) else {
+                fail("no open call")
+            }
+            let (next, reply) = register(state, call.op)
+            state = next
+            open[p] = Some(Open(op: take call.op, reply: Some(reply)))
+        }
+    }
+    if bad {
+        let _ = verify.lincheck.record(mut h, Call(time + 1, 0, Read))
+        let _ = verify.lincheck.record(mut h, Return(time + 2, 0, int.U64_MAX))
+    }
+    take h
+}
+
+pub fn main(c: Clock, out: Stdout) -> Result[(), WriteError] waits {
+    for clients in [1u64, 10u64] {
+        for bad in [false, true] {
+            for calls in [1000u64, 4000u64, 16000u64, 64000u64] {
+                let h = history(calls, clients, bad)
+                let start = host.mono_ns(c)
+                let verdict = verify.lincheck.check(h, 0u64, register, 100000000)
+                let ns = host.mono_ns(c) - start
+                match verdict {
+                    Linearizable(path) if !bad && list.len(path) == calls => {},
+                    NonLinearizable(_) if bad => {},
+                    _ => fail("wrong verdict for \(calls) calls by \(clients)"),
+                }
+                stdout.write(
+                    out, "clients=\(clients) bad=\(bad) calls=\(calls) us=\(ns / 1000) ns_per_call=\(ns / calls)\n",
+                )?
+            }
+        }
+    }
+    Ok(())
+}

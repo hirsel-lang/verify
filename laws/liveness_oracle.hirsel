@@ -1,0 +1,210 @@
+// The liveness checker against its definition on small random graphs. A state is a graph
+// number and one of five nodes, so the model's callbacks can derive the graph from it.
+const NODES: u64 = 5
+
+fn hops(state: u64) -> List[Hop] {
+    let mut r = rng.seed(state)
+    let mut out: List[Hop] = []
+    // One node in eight has no way out.
+    if rng.next_range(mut r, 0, 7) == 0 {
+        return take out
+    }
+    for _ in 0u64 .. rng.next_range(mut r, 1, 3) {
+        let to = state / 8 * 8 + rng.next_range(mut r, 0, NODES - 1)
+        list.push(mut out, Hop(to, fair: rng.next_range(mut r, 0, 2)))
+    }
+    take out
+}
+
+// Two masks per graph: where the premise holds and where the goal does.
+fn marked(state: u64, which: u64) -> bool {
+    let mut r = rng.seed(int.U64_MAX - state / 8 * 8 - which)
+    let a = rng.next_u64(mut r)
+    let b = rng.next_u64(mut r)
+    // Goals are rarer, so that cycles avoid them often enough.
+    let mask = if which == 0 {
+        a
+    } else {
+        a & b
+    }
+    mask >> (state % 8) & 1 != 0
+}
+
+// The nodes of `within` that one or more hops inside `within` reach from node `start`.
+fn reach(graph: u64, start: u64, within: u64) -> u64 {
+    let mut seen = 0u64
+    let mut frontier = 1u64 << start
+    while frontier != 0 {
+        let mut next = 0u64
+        for n in 0u64 .. NODES {
+            if frontier >> n & 1 != 0 {
+                for hop in hops(graph * 8 + n) {
+                    next |= 1u64 << (hop.to % 8)
+                }
+            }
+        }
+        frontier = next & within & ~seen
+        seen |= frontier
+    }
+    seen
+}
+
+// A run can circle inside `set` forever, visiting all of it, when each node reaches every
+// node. It is weakly fair when each class is taken inside or disabled somewhere.
+fn fair_forever(graph: u64, set: u64) -> bool {
+    for n in 0u64 .. NODES {
+        if set >> n & 1 != 0 && reach(graph, n, set) != set {
+            return false
+        }
+    }
+    for class in 1u64 .. 3 {
+        let mut taken = false
+        let mut disabled = false
+        for n in 0u64 .. NODES {
+            if set >> n & 1 != 0 {
+                let mut offered = false
+                for hop in hops(graph * 8 + n) {
+                    if hop.fair == class {
+                        offered = true
+                        taken = taken || set >> (hop.to % 8) & 1 != 0
+                    }
+                }
+                disabled = disabled || !offered
+            }
+        }
+        if !taken && !disabled {
+            return false
+        }
+    }
+    true
+}
+
+fn violated(graph: u64) -> bool {
+    let all = (1u64 << NODES) - 1
+    let mut goals = 0u64
+    for n in 0u64 .. NODES {
+        if marked(graph * 8 + n, 1) {
+            goals |= 1u64 << n
+        }
+    }
+    // Every node a run can be on after a premise with no goal since.
+    let mut waiting = 0u64
+    for n in 0u64 .. NODES {
+        if ((reach(graph, 0, all) | 1) & ~goals) >> n & 1 != 0 && marked(graph * 8 + n, 0) {
+            waiting |= 1u64 << n | reach(graph, n, all & ~goals)
+        }
+    }
+    for n in 0u64 .. NODES {
+        if waiting >> n & 1 != 0 && list.len(hops(graph * 8 + n)) == 0 {
+            return true
+        }
+    }
+    for set in 1u64 .. all + 1 {
+        if set & ~waiting == 0 && fair_forever(graph, set) {
+            return true
+        }
+    }
+    false
+}
+
+// The trace is a run of the graph that holds the premise at its trigger, meets no goal
+// from there, and then stops for good or repeats a fair cycle.
+fn genuine(graph: u64, trace: model.LivenessTrace[Hop]) -> bool {
+    let mut state = graph * 8
+    let mut waiting = false
+    let mut visited: List[u64] = [state]
+    let prefix = list.len(trace.prefix)
+    let mut run = clone(trace.prefix)
+    for hop in trace.cycle {
+        list.push(mut run, hop)
+    }
+    for i in 0 .. list.len(run) + 1 {
+        if i == trace.trigger {
+            waiting = marked(state, 0)
+            if !waiting {
+                return false
+            }
+        }
+        if waiting && marked(state, 1) {
+            return false
+        }
+        if i < list.len(run) {
+            if !std.list.contains(hops(state), run[i]) {
+                return false
+            }
+            state = run[i].to
+            list.push(mut visited, state)
+        }
+    }
+    let entry = visited[prefix]
+    if list.len(trace.cycle) == 0 {
+        return waiting && list.len(hops(entry)) == 0
+    }
+    if !waiting || state != entry {
+        return false
+    }
+    for class in 1u64 .. 3 {
+        let mut fair = false
+        for hop in trace.cycle {
+            fair = fair || hop.fair == class
+        }
+        for i in prefix .. list.len(visited) {
+            let mut offered = false
+            for hop in hops(visited[i]) {
+                offered = offered || hop.fair == class
+            }
+            fair = fair || !offered
+        }
+        if !fair {
+            return false
+        }
+    }
+    true
+}
+
+/// Over random graphs, a premise is reported unanswered exactly when some set of states
+/// lets a weakly fair run avoid the goal, and every reported trace is such a run.
+@test
+fn liveness_matches_every_state_set() -> Result[(), String] {
+    let mut satisfied = 0u64
+    let mut unanswered = 0u64
+    let law = graph_law(
+        fn(s: u64) -> bool {
+            marked(s, 0)
+        },
+        fn(s: u64) -> bool {
+            marked(s, 1)
+        },
+    )
+    let mut m = graph_model(
+        fn(s: u64, mut out: List[Hop]) {
+            for hop in hops(s) {
+                list.push(mut out, hop)
+            }
+        },
+    )
+    for graph in 1u64 .. 6000 {
+        m.init = [graph * 8]
+        let expected = violated(graph)
+        match model.leads_to(m, model_bounds(), law) {
+            Satisfied => {
+                if expected {
+                    return Error("graph \(graph): a fair run that avoids the goal was missed")
+                }
+                satisfied += 1
+            },
+            LivenessViolated(trace) => {
+                if !expected {
+                    return Error("graph \(graph): no fair run avoids the goal")
+                }
+                if !genuine(graph, trace) {
+                    return Error("graph \(graph): the reported trace is not a counterexample")
+                }
+                unanswered += 1
+            },
+            _ => return Error("graph \(graph): inconclusive"),
+        }
+    }
+    assert(satisfied > 300 && unanswered > 300)
+    Ok(())
+}

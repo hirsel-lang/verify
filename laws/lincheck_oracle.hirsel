@@ -1,0 +1,174 @@
+// The checker against the definition of linearizability, tried by brute force: some order
+// of the calls that keeps real-time and process order and gives every recorded reply.
+type Small {
+    process: u64,
+    called: (u64, u64),
+    returned: Option[(u64, u64)],
+    op: Op,
+    reply: Reply
+}
+
+// Whether the first `limit` events saw this call return.
+fn settled(row: Small, limit: u64) -> bool {
+    if let Some((_, event)) = row.returned {
+        return event < limit
+    }
+    false
+}
+
+fn precedes(rows: List[Small], a: u64, b: u64, limit: u64) -> bool {
+    if a < b && rows[a].process == rows[b].process {
+        return true
+    }
+    if let Some((time, event)) = rows[a].returned {
+        return event < limit && time < rows[b].called.0
+    }
+    false
+}
+
+// `used` can be extended by call `i`: every call that must come before it is there.
+fn ready(rows: List[Small], used: u64, i: u64, limit: u64) -> bool {
+    for j in 0 .. list.len(rows) {
+        if j != i && used >> j & 1 == 0 && precedes(rows, j, i, limit) {
+            return false
+        }
+    }
+    true
+}
+
+fn explains(rows: List[Small], state: u64, used: u64, limit: u64) -> bool {
+    let mut done = true
+    for i in 0 .. list.len(rows) {
+        if used >> i & 1 == 0 && settled(rows[i], limit) {
+            done = false
+        }
+    }
+    if done {
+        return true
+    }
+    for i in 0 .. list.len(rows) {
+        if used >> i & 1 != 0 || rows[i].called.1 >= limit || !ready(rows, used, i, limit) {
+            continue
+        }
+        let (next, reply) = register(state, rows[i].op)
+        if settled(rows[i], limit) && reply != rows[i].reply {
+            continue
+        }
+        if explains(rows, next, used | 1u64 << i, limit) {
+            return true
+        }
+    }
+    false
+}
+
+fn legal(rows: List[Small], path: List[u64], limit: u64) -> bool {
+    let mut state = 0u64
+    let mut used = 0u64
+    for i in path {
+        if used >> i & 1 != 0 || !ready(rows, used, i, limit) {
+            return false
+        }
+        let (next, reply) = register(state, rows[i].op)
+        if settled(rows[i], limit) && reply != rows[i].reply {
+            return false
+        }
+        state = next
+        used |= 1u64 << i
+    }
+    for i in 0 .. list.len(rows) {
+        if used >> i & 1 == 0 && settled(rows[i], limit) {
+            return false
+        }
+    }
+    true
+}
+
+/// Over random register histories of up to seven calls, a verdict is Linearizable exactly
+/// when some order explains the replies. The order returned is one, and the events a
+/// refusal names cannot be explained on their own.
+@test
+fn verdicts_match_every_order() -> Result[(), String] {
+    let mut accepted = 0u64
+    let mut refused = 0u64
+    for seed in 0u64 .. 20000 {
+        let mut r = rng.seed(seed)
+        let calls = rng.next_range(mut r, 2, 7)
+        let mut h: lincheck.History[Op, Reply] = lincheck.new()
+        let mut rows: List[Small] = []
+        let mut open: List[Option[u64]] = list.filled(4, None)
+        let mut state = 0u64
+        let mut time = 0u64
+        let mut events = 0u64
+        for _ in 0u64 .. 2 * calls {
+            // Equal times overlap across processes.
+            time += rng.next_range(mut r, 0, 1)
+            let process = rng.next_range(mut r, 0, 3)
+            if let Some(i) = open[process] {
+                // Most replies come from a real register that applies the call as it returns.
+                let (next, actual) = register(state, rows[i].op)
+                state = next
+                let reply: Reply = if rng.next_range(mut r, 0, 5) == 0 {
+                    match rows[i].op {
+                        Read => Value(rng.next_range(mut r, 0, 2)),
+                        Write(_) => Written,
+                        Cas(_, _) => Swapped(rng.next_bool(mut r)),
+                    }
+                } else {
+                    take actual
+                }
+                rows[i].returned = Some((time, events))
+                rows[i].reply = clone(reply)
+                assert(lincheck.record(mut h, Return(time, process, take reply)) == Ok(i))
+                open[process] = None
+            } else {
+                if list.len(rows) == calls {
+                    continue
+                }
+                let a = rng.next_range(mut r, 0, 2)
+                let b = rng.next_range(mut r, 0, 2)
+                let op: Op = match rng.next_range(mut r, 0, 2) {
+                    0 => Read,
+                    1 => Write(a),
+                    _ => Cas(a, b),
+                }
+                open[process] = Some(list.len(rows))
+                list.push(
+                    mut rows,
+                    Small(
+                        process,
+                        called: (time, events),
+                        returned: None,
+                        op: clone(op),
+                        reply: Written,
+                    ),
+                )
+                let _ = lincheck.record(mut h, Call(time, process, take op))
+            }
+            events += 1
+        }
+        let expected = explains(rows, 0, 0, events)
+        match lincheck.check(h, 0u64, register, 1000000) {
+            Linearizable(path) => {
+                if !expected {
+                    return Error("seed \(seed): accepted a history that no order explains")
+                }
+                if !legal(rows, path, events) {
+                    return Error("seed \(seed): the returned order is not a legal explanation")
+                }
+                accepted += 1
+            },
+            NonLinearizable(count) => {
+                if expected {
+                    return Error("seed \(seed): refused a history that some order explains")
+                }
+                if count > events || explains(rows, 0, 0, count) {
+                    return Error("seed \(seed): the first \(count) events can be explained")
+                }
+                refused += 1
+            },
+            BudgetExceeded => return Error("seed \(seed): budget"),
+        }
+    }
+    assert(accepted > 1000 && refused > 1000)
+    Ok(())
+}
