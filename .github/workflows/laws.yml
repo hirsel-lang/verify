@@ -62,7 +62,8 @@ jobs:
         hirsel.ai/verify@1/rng_laws/splitmix64_seed_zero
         hirsel.ai/verify@1/lincheck_laws/verdicts_match_every_order
         hirsel.ai/verify@1/model_laws/liveness_matches_every_state_set
-      floors: '{".":38}'
+        hirsel.ai/verify@1/prop_laws/shrinking_keeps_the_original_defect
+      floors: '{".":39}'
       corpus: |-
         .
       corpus-required: |-
@@ -104,7 +105,8 @@ jobs:
         hirsel.ai/verify@1/rng_laws/splitmix64_seed_zero
         hirsel.ai/verify@1/lincheck_laws/verdicts_match_every_order
         hirsel.ai/verify@1/model_laws/liveness_matches_every_state_set
-      corpus-floors: '{".":38}'
+        hirsel.ai/verify@1/prop_laws/shrinking_keeps_the_original_defect
+      corpus-floors: '{".":39}'
 
   consumer:
     runs-on: ubuntu-24.04

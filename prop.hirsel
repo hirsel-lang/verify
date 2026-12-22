@@ -212,6 +212,7 @@ pub fn sample[T](mut stream: rng.Rng, g: Gen[T]) -> T {
 type Best {
     tape: List[Choice],
     message: String,
+    cause: Bytes,
     steps: u64
 }
 
@@ -232,6 +233,20 @@ fn without_chunk(tape: List[Choice], i: u64, start: u64, width: u64) -> List[u64
     values(tape, offsets[start], offsets[start + width])
 }
 
+// The message up to its first colon, without numbers, which often vary with the input.
+fn cause(message: String) -> Bytes {
+    let mut out: Bytes = list.new()
+    for c in string.as_bytes(message) {
+        if c == b':' {
+            break
+        }
+        if c != b'-' && !int.is_ascii_digit(c) {
+            list.push(mut out, c)
+        }
+    }
+    take out
+}
+
 fn attempt[T](
     mut best: Best,
     g: Gen[T],
@@ -243,6 +258,9 @@ fn attempt[T](
     let input = g.draw(mut s)
     assert(list.len(s.replay) == list.len(s.tape))
     if let Error(take message) = law(input) {
+        if cause(message) != best.cause {
+            return false
+        }
         best.tape = replace(mut s.tape, list.new())
         best.message = take message
         return true
@@ -317,6 +335,7 @@ pub fn check[T](
         if let Error(take message) = law(original) {
             let mut best = Best(
                 tape: replace(mut s.tape, list.new()),
+                cause: cause(message),
                 message: take message,
                 steps: 0,
             )

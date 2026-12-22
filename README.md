@@ -32,8 +32,10 @@ fn find_boundary() -> Result[(), String] {
 `Failed(seed, case_index, original, shrunk, shrink_steps, message)`.
 The index starts at zero. Each trial, including a rejected shrink, counts
 towards `max_shrinks`. With zero trials the original is returned unchanged.
-The message comes from the last accepted failure. Return `Error` to report a
-counterexample. An assertion or a runtime failure aborts the check.
+A shrink counts only when it fails for the same cause: the message text before
+its first `:`, ignoring digits and minus signs. Put varying text after a colon,
+as in `"lost update: \(key)"`. The message comes from the last accepted failure.
+Return `Error` to report a counterexample. An assertion or a runtime failure aborts the check.
 
 | Generator | Domain |
 | --- | --- |

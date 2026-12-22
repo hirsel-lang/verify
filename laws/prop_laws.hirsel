@@ -229,3 +229,43 @@ fn mapped_pairs_and_pass_counts() -> Result[(), String] {
     }
     Ok(())
 }
+
+fn two_defects(n: u64) -> Result[(), String] {
+    if n >= 500 {
+        return Error("\(n) is large: \(n % 2 == 0)")
+    }
+    if n >= 10 {
+        return Error("\(n) is medium: \(n % 2 == 0)")
+    }
+    Ok(())
+}
+
+/// The smaller defect lies on the way down from the larger one.
+@test
+fn shrinking_keeps_the_original_defect() -> Result[(), String] {
+    let mut large = 0u64
+    let mut medium = 0u64
+    for seed in 0u64 .. 200 {
+        let mut cfg = config()
+        cfg.seed = seed
+        let Failed(
+            _,
+            _,
+            original,
+            shrunk,
+            _,
+            message,
+        ) = prop.check(cfg, prop.u64_in(0, 1000), two_defects) else {
+            return Error("missed both defects")
+        }
+        if original >= 500 {
+            assert(shrunk == 500 && message == "500 is large: true")
+            large += 1
+        } else {
+            assert(shrunk == 10 && message == "10 is medium: true")
+            medium += 1
+        }
+    }
+    assert(large > 0 && medium > 0)
+    Ok(())
+}
