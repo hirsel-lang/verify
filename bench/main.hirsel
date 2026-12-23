@@ -61,7 +61,7 @@ fn history(calls: u64, clients: u64, bad: bool) -> verify.lincheck.History[Op, u
             }
             let (next, reply) = register(state, call.op)
             state = next
-            open[p] = Some(Open(op: take call.op, reply: Some(reply)))
+            open[p] = Some(Open(op: copy call.op, reply: Some(reply)))
         }
     }
     if bad {
