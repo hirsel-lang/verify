@@ -767,7 +767,6 @@ fn pipe_trace() -> List[model.Seen[PipeAction, u64]] {
     take trace
 }
 
-// T1
 fn conforms_pipe() -> bool {
     let mut m = pipe()
     list.clear(mut m.sometimes)
@@ -794,7 +793,6 @@ fn impossible_pipe_trace() -> List[model.Seen[PipeAction, u64]] {
     take trace
 }
 
-// T2
 fn conforms_impossible_prefix() -> bool {
     let Diverged(
         2,
@@ -825,7 +823,6 @@ fn conforms_impossible_prefix() -> bool {
     false
 }
 
-// T3
 fn conforms_checks_label() -> bool {
     let mut trace: List[model.Seen[PipeAction, u64]] = list.new()
     observe_pipe(mut trace, SendPipe, 1)
@@ -840,7 +837,6 @@ fn conforms_checks_label() -> bool {
     false
 }
 
-// T4
 fn conforms_states_cap() -> bool {
     let mut b = model_bounds()
     b.states = 2
