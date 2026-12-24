@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@cb2721d8d03a49262cef300103c831ff777bc34f
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@79bf030ff07a72d66a5e2ed36da9f0a12d001a9c
     with:
       seed: bootstrap-f6e2ac89
       seed-sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
@@ -67,50 +67,6 @@ jobs:
         hirsel.ai/verify@1/model_laws/liveness_matches_every_state_set
         hirsel.ai/verify@1/prop_laws/shrinking_keeps_the_original_defect
       floors: '{".":39}'
-      corpus: |-
-        .
-      corpus-required: |-
-        hirsel.ai/verify@1/lincheck_laws/porcupine_jepsen_histories
-        hirsel.ai/verify@1/lincheck_laws/porcupine_partitioned_kv
-        hirsel.ai/verify@1/lincheck_laws/porcupine_sets_and_stale_instant_reads
-        hirsel.ai/verify@1/history_laws/session_floors_retries_and_recovery
-        hirsel.ai/verify@1/lincheck_laws/aba_and_conflicting_claims
-        hirsel.ai/verify@1/lincheck_laws/equal_times_overlap_but_preserve_process_order
-        hirsel.ai/verify@1/lincheck_laws/independent_keys_and_state_sensitive_memo
-        hirsel.ai/verify@1/lincheck_laws/malformed_events_do_not_change_history
-        hirsel.ai/verify@1/lincheck_laws/memo_pruning_and_multiword_call_sets
-        hirsel.ai/verify@1/lincheck_laws/overlapping_register_and_stale_observation
-        hirsel.ai/verify@1/lincheck_laws/pending_can_apply_late_or_be_omitted
-        hirsel.ai/verify@1/lincheck_laws/queue_fifo_and_duplicate_removal
-        hirsel.ai/verify@1/model_laws/bag_and_delivery
-        hirsel.ai/verify@1/model_laws/concrete_traces
-        hirsel.ai/verify@1/model_laws/failure_replay
-        hirsel.ai/verify@1/model_laws/fair_liveness
-        hirsel.ai/verify@1/model_laws/invariants_cover_initial_and_hidden_state
-        hirsel.ai/verify@1/model_laws/law_no_witnesses
-        hirsel.ai/verify@1/model_laws/law_step_only_without_init
-        hirsel.ai/verify@1/model_laws/observed_trace_conformance
-        hirsel.ai/verify@1/model_laws/reference_agrees
-        hirsel.ai/verify@1/model_laws/safety_and_witnesses
-        hirsel.ai/verify@1/model_laws/shrink_to_two_commands_and_replay
-        hirsel.ai/verify@1/model_laws/traversal_and_handler_limits
-        hirsel.ai/verify@1/prop_laws/ascii_and_utf8_shrink_on_scalar_boundaries
-        hirsel.ai/verify@1/prop_laws/bytes_and_weighted_branches
-        hirsel.ai/verify@1/prop_laws/constant_elements_have_empty_tapes
-        hirsel.ai/verify@1/prop_laws/mapped_pairs_and_pass_counts
-        hirsel.ai/verify@1/prop_laws/nested_list_deletes_whole_elements
-        hirsel.ai/verify@1/prop_laws/shrink_budget_counts_rejected_trials
-        hirsel.ai/verify@1/prop_laws/signed_extremes_shrink_toward_zero
-        hirsel.ai/verify@1/prop_laws/threshold_shrinks_and_replays
-        hirsel.ai/verify@1/rng_laws/closed_ranges_reject_biased_tail
-        hirsel.ai/verify@1/rng_laws/fisher_yates_is_a_permutation
-        hirsel.ai/verify@1/rng_laws/split_advances_parent_once
-        hirsel.ai/verify@1/rng_laws/splitmix64_seed_zero
-        hirsel.ai/verify@1/lincheck_laws/verdicts_match_every_order
-        hirsel.ai/verify@1/model_laws/liveness_matches_every_state_set
-        hirsel.ai/verify@1/prop_laws/shrinking_keeps_the_original_defect
-      corpus-floors: '{".":39}'
-
   consumer:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -125,7 +81,7 @@ jobs:
           ref: 01623f763fbc132beea6a807c351153bb344147f
           path: ci-testing
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@79bf030ff07a72d66a5e2ed36da9f0a12d001a9c
         with:
           seed: bootstrap-f6e2ac89
           sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
