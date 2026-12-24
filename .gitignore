@@ -1,3 +1,4 @@
 .hirsel-core/
 *.hirselpkg
 *.hpkg
+bench/run
