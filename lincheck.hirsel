@@ -78,31 +78,44 @@ type Frame[S: key] {
 }
 
 // For n operations, invocation slots are 0..n, return slots are n..2*n,
-// and 2*n is the sentinel. Sorting by (time, slot) makes equal times overlap.
-fn event_links[I, O](rows: List[Operation[I, O]]) -> (List[(u64, u64)], u64) {
-    let n = list.len(rows)
+// and 2*n is the sentinel. Calls precede returns at equal times, so those overlap.
+fn event_links[I, O](h: History[I, O], mut returns: List[u64]) -> List[(u64, u64)] {
+    let n = list.len(h.rows)
     let end = 2 * n
-    let mut events: List[(u64, u64)] = list.new()
-    let mut completed: u64 = 0
+    list.fill(mut returns, h.count, end)
     for i in 0 .. n {
-        let op = view rows[i]
-        list.push(mut events, (op.invoked, i))
-        if let Returned(at, _, _) = op.completion {
-            list.push(mut events, (at, n + i))
-            completed += 1
+        if let Returned(_, _, count) = h.rows[i].completion {
+            returns[count - 1] = i
         }
     }
-    list.sort_ordered(mut events)
-    let mut links: List[(u64, u64)] = list.new()
-    list.fill(mut links, end + 1, (end, end))
+    let mut links: List[(u64, u64)] = list.filled(end + 1, (end, end))
     let mut prev = end
-    for (_, slot) in events {
-        links[slot].0 = prev
-        links[prev].1 = slot
-        prev = slot
+    let mut call: u64 = 0
+    for i in returns {
+        if i == end {
+            continue
+        }
+        if let Returned(at, _, _) = h.rows[i].completion {
+            while call < n && h.rows[call].invoked <= at {
+                links[call].0 = prev
+                links[prev].1 = call
+                prev = call
+                call += 1
+            }
+            links[n + i].0 = prev
+            links[prev].1 = n + i
+            prev = n + i
+        }
+    }
+    while call < n {
+        links[call].0 = prev
+        links[prev].1 = call
+        prev = call
+        call += 1
     }
     links[end].0 = prev
-    (take links, completed)
+    list.clear(mut returns)
+    take links
 }
 
 fn unlink(mut links: List[(u64, u64)], at: u64) noalloc {
@@ -148,21 +161,69 @@ fn toggle(mut picked: Picked, index: u64) noalloc {
     }
 }
 
-fn identify(mut key: List[u64], picked: Picked) {
-    list.clear(mut key)
-    list.push(mut key, picked.low)
-    list.append(mut key, list.slice(picked.words, picked.low, picked.high))
+type Seen[S: key] {
+    first: Option[S],
+    rest: Map[S, ()]
 }
 
-fn new_slot[S: key](
-    mut memo: Map[List[u64], u64],
-    mut states: List[Map[S, ()]],
-    mut key: List[u64],
-) -> u64 {
-    let i = list.len(states)
-    map.insert(mut memo, replace(mut key, list.new()), i)
-    list.push(mut states, map.new())
-    i
+type Memo[S: key] {
+    near: Map[(u64, u64), u64],
+    far: Map[List[u64], u64],
+    key: List[u64],
+    slots: List[Seen[S]]
+}
+
+fn window(picked: Picked) -> Option[(u64, u64)] noalloc {
+    let low = picked.low
+    if low == picked.high {
+        return Some((64 * low, 0))
+    }
+    let word = picked.words[low]
+    let full: u64 = int.widen(int.trailing_ones(word))
+    let start = 64 * low + full
+    if picked.high == low + 1 {
+        return Some((start, word >> full))
+    }
+    let above = picked.words[low + 1]
+    if picked.high > low + 2 || above >> full != 0 {
+        return None
+    }
+    Some((start, word >> full | above << (64 - full)))
+}
+
+fn slot_of[S: key](mut memo: Memo[S], picked: Picked) -> u64 {
+    let fresh = list.len(memo.slots)
+    if let Some(key) = window(picked) {
+        if let Some(i) = map.get(memo.near, key) {
+            return i
+        }
+        map.insert(mut memo.near, key, fresh)
+    } else {
+        list.clear(mut memo.key)
+        list.append(mut memo.key, list.slice(picked.words, picked.low, picked.high))
+        list.push(mut memo.key, picked.low)
+        if let Some(i) = map.get(memo.far, memo.key) {
+            return i
+        }
+        map.insert(mut memo.far, replace(mut memo.key, list.new()), fresh)
+    }
+    list.push(mut memo.slots, Seen(first: None, rest: map.new()))
+    fresh
+}
+
+fn seen[S: key](slot: Seen[S], state: S) -> bool noalloc {
+    if let Some(first) = view slot.first {
+        return first == state || !map.is_empty(slot.rest) && map.contains(slot.rest, state)
+    }
+    false
+}
+
+fn remember[S: key](mut slot: Seen[S], take state: S) {
+    if let None = slot.first {
+        slot.first = Some(take state)
+    } else {
+        map.insert(mut slot.rest, take state, ())
+    }
 }
 
 fn blocked(picked: Picked, previous: Option[u64]) -> bool noalloc {
@@ -179,21 +240,20 @@ pub fn check[S: key, I, O: key](
     step: scoped[view] fn(S, I) -> (S, O),
     budget: u64,
 ) -> Verdict {
-    let (take chain, total) = event_links(h.rows)
     let mut path: List[u64] = list.new()
-    if total == 0 {
+    let n = list.len(h.rows)
+    let mut remaining = h.count - n
+    if remaining == 0 {
         return Linearizable(take path)
     }
-    let mut links = take chain
-    let n = list.len(h.rows)
+    let mut links = event_links(h, mut path)
     let end = 2 * n
-    let mut remaining = total
     let mut stack: List[Frame[S]] = list.new()
     list.push(mut stack, Frame(state: None, slot: None, next: links[end].1))
     let mut picked = Picked(words: list.filled((n - 1) / 64 + 1, 0u64), low: 0, high: 0)
-    let mut key: List[u64] = list.new()
-    let mut memo: Map[List[u64], u64] = map.new()
-    let mut states: List[Map[S, ()]] = list.new()
+    let mut memo: Memo[
+        S,
+    ] = Memo(near: map.new(), far: map.new(), key: list.new(), slots: list.new())
     let mut memo_depth = 0u64
     let mut steps: u64 = 0
     let mut prefix: u64 = 0
@@ -232,16 +292,12 @@ pub fn check[S: key, I, O: key](
             toggle(mut picked, candidate)
             let mut slot: Option[u64] = None
             if depth < memo_depth {
-                identify(mut key, picked)
-                if let Some(i) = map.get(memo, key) {
-                    if map.contains(states[i], next) {
-                        toggle(mut picked, candidate)
-                        continue
-                    }
-                    slot = Some(i)
-                } else {
-                    slot = Some(new_slot(mut memo, mut states, mut key))
+                let i = slot_of(mut memo, picked)
+                if seen(memo.slots[i], next) {
+                    toggle(mut picked, candidate)
+                    continue
                 }
+                slot = Some(i)
             }
             unlink(mut links, candidate)
             if definite {
@@ -261,12 +317,11 @@ pub fn check[S: key, I, O: key](
             let slot = match slot {
                 Some(i) => i,
                 None => {
-                    identify(mut key, picked)
                     memo_depth = order.max(memo_depth, depth)
-                    new_slot(mut memo, mut states, mut key)
+                    slot_of(mut memo, picked)
                 },
             }
-            map.insert(mut states[slot], take state, ())
+            remember(mut memo.slots[slot], take state)
             toggle(mut picked, entered)
             if let Returned(_, _, _) = h.rows[entered].completion {
                 relink(mut links, n + entered)
