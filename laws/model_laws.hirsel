@@ -1016,6 +1016,40 @@ fn graph_law(
     model.LeadsTo(premise: take premise, goal: take goal, fair_class: hop_class)
 }
 
+@test
+fn cycle_return_ties_follow_component_order() -> Result[(), String] {
+    for first in [3u64, 4u64] {
+        let m = graph_model(
+            fn(s: u64, mut out: List[Hop]) {
+                match s {
+                    0 => hop(mut out, 1, 0),
+                    1 => hop(mut out, 2, 0),
+                    2 => {
+                        hop(mut out, first, 0)
+                        hop(mut out, 7 - first, 0)
+                    },
+                    _ => hop(mut out, 1, 0),
+                }
+            },
+        )
+        let law = graph_law(
+            fn(s: u64) -> bool {
+                s == 0
+            },
+            fn(s: u64) -> bool {
+                false
+            },
+        )
+        let LivenessViolated(trace) = model.leads_to(m, model_bounds(), law) else {
+            return Error("missing cycle")
+        }
+        assert(trace.initial == 0 && trace.trigger == 0)
+        assert(trace.prefix == [Hop(to: 1, fair: 0)])
+        assert(trace.cycle == [Hop(to: 2, fair: 0), Hop(to: first, fair: 0), Hop(to: 1, fair: 0)])
+    }
+    Ok(())
+}
+
 // Class 1 is enabled everywhere and taken internally only at state 2.
 // Class 2 can exit to goal, and its sole disablement witness is state 3.
 // The shortest discovery path reaches the SCC without visiting the premise.

@@ -853,39 +853,31 @@ fn return_edges(
     visits: List[Visit],
     members: List[u64],
     component: u64,
-) -> Map[u64, u64] {
-    let mut incoming: Map[u64, List[u64]] = map.new()
+) -> List[u64] {
+    let mut incoming: List[List[u64]] = list.with_capacity(list.len(graph.vertices))
+    for _i in 0 .. list.len(graph.vertices) {
+        list.push(mut incoming, list.new())
+    }
     for from in members {
         let vertex = view graph.vertices[from]
         for i in vertex.first .. vertex.end {
             let to = graph.edges[i].to
             if internal_edge(visits, to, component) {
-                let updated = map.update(
-                    mut incoming,
-                    to,
-                    scoped fn(mut edges: List[u64]) {
-                        list.push(mut edges, i)
-                    },
-                )
-                if updated == None {
-                    map.insert(mut incoming, to, [i])
-                }
+                list.push(mut incoming[to], i)
             }
         }
     }
     let entry = members[0]
-    let mut back: Map[u64, u64] = map.new()
+    let no_edge = list.len(graph.edges)
+    let mut back: List[u64] = list.filled(list.len(graph.vertices), no_edge)
     let mut queue: List[u64] = [entry]
-    map.insert(mut back, entry, list.len(graph.edges))
     let mut cursor: u64 = 0
     while cursor < list.len(queue) {
-        if let Some(edges) = map.get(incoming, queue[cursor]) {
-            for i in edges {
-                let from = graph.edges[i].from
-                if !map.contains(back, from) {
-                    map.insert(mut back, from, i)
-                    list.push(mut queue, from)
-                }
+        for i in incoming[queue[cursor]] {
+            let from = graph.edges[i].from
+            if from != entry && back[from] == no_edge {
+                back[from] = i
+                list.push(mut queue, from)
             }
         }
         cursor += 1
@@ -924,7 +916,7 @@ fn cycle_edges(
             at = graph.edges[i].to
         }
         while at != entry {
-            let i = option.unwrap(map.get(back, at))
+            let i = back[at]
             list.push(mut cycle, i)
             at = graph.edges[i].to
         }

@@ -217,7 +217,7 @@ type Best {
 }
 
 fn values(tape: List[Choice], from: u64, until: u64) -> List[u64] {
-    let mut result: List[u64] = list.new()
+    let mut result: List[u64] = list.with_capacity(list.len(tape) - (until - from))
     for i in 0 .. list.len(tape) {
         if i < from || i >= until {
             list.push(mut result, tape[i].value)
@@ -251,17 +251,17 @@ fn attempt[T](
     mut best: Best,
     g: Gen[T],
     law: scoped[view] fn(T) -> Result[(), String],
-    take trial: List[u64],
+    mut trial: Source,
 ) -> bool {
     best.steps += 1
-    let mut s = source(rng.seed(0), take trial)
-    let input = g.draw(mut s)
-    assert(list.len(s.replay) == list.len(s.tape))
+    list.clear(mut trial.tape)
+    let input = g.draw(mut trial)
+    assert(list.len(trial.replay) == list.len(trial.tape))
     if let Error(take message) = law(input) {
         if cause(message) != best.cause {
             return false
         }
-        best.tape = replace(mut s.tape, list.new())
+        best.tape = replace(mut trial.tape, list.new())
         best.message = take message
         return true
     }
@@ -273,6 +273,7 @@ fn shrink[T](
     g: Gen[T],
     law: scoped[view] fn(T) -> Result[(), String],
     budget: u64,
+    mut trial: Source,
 ) {
     while best.steps < budget {
         let mut improved = false
@@ -283,16 +284,16 @@ fn shrink[T](
                 Scalar(target) => {
                     let mut delta = order.max(x, target) - order.min(x, target)
                     while delta > 0 && best.steps < budget {
-                        let mut trial = values(best.tape, 0, 0)
-                        trial[i] = if x < target {
+                        trial.replay[i] = if x < target {
                             x + delta
                         } else {
                             x - delta
                         }
-                        if attempt(mut best, g, law, take trial) {
+                        if attempt(mut best, g, law, mut trial) {
                             improved = true
                             break
                         }
+                        trial.replay[i] = x
                         delta /= 2
                     }
                 },
@@ -301,9 +302,13 @@ fn shrink[T](
                     while width > 0 && !improved && best.steps < budget {
                         let mut start: u64 = 0
                         while start <= x - width && best.steps < budget {
-                            let mut trial = without_chunk(best.tape, i, start, width)
-                            trial[i] = x - width
-                            if attempt(mut best, g, law, take trial) {
+                            let mut chunk = source(
+                                rng.seed(0),
+                                without_chunk(best.tape, i, start, width),
+                            )
+                            chunk.replay[i] = x - width
+                            if attempt(mut best, g, law, mut chunk) {
+                                trial = take chunk
                                 improved = true
                                 break
                             }
@@ -339,8 +344,9 @@ pub fn check[T](
                 message: take message,
                 steps: 0,
             )
-            shrink(mut best, g, law, cfg.max_shrinks)
             let mut replay = source(rng.seed(0), values(best.tape, 0, 0))
+            shrink(mut best, g, law, cfg.max_shrinks, mut replay)
+            list.clear(mut replay.tape)
             let shrunk = g.draw(mut replay)
             return Failed(
                 cfg.seed,
