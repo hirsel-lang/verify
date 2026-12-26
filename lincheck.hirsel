@@ -73,6 +73,7 @@ pub type Verdict: key = Linearizable(List[u64]) | NonLinearizable(u64) | BudgetE
 
 type Frame[S: key] {
     state: Option[S],
+    slot: Option[u64],
     next: u64
 }
 
@@ -127,14 +128,23 @@ type Picked {
 
 fn toggle(mut picked: Picked, index: u64) noalloc {
     let word = index / 64
-    picked.words[word] = picked.words[word] ^ (1u64 << int.truncate(index % 64))
-    picked.low = order.min(picked.low, word)
-    while picked.low < list.len(picked.words) && picked.words[picked.low] == int.U64_MAX {
+    let bits = picked.words[word] ^ (1u64 << int.truncate(index % 64))
+    picked.words[word] = bits
+    if word < picked.low {
+        picked.low = word
+    } else if word == picked.low && bits == int.U64_MAX {
         picked.low += 1
+        while picked.low < picked.high && picked.words[picked.low] == int.U64_MAX {
+            picked.low += 1
+        }
     }
-    picked.high = order.max(picked.high, word + 1)
-    while picked.high > 0 && picked.words[picked.high - 1] == 0 {
+    if word >= picked.high {
+        picked.high = word + 1
+    } else if word + 1 == picked.high && bits == 0 {
         picked.high -= 1
+        while picked.high > picked.low && picked.words[picked.high - 1] == 0 {
+            picked.high -= 1
+        }
     }
 }
 
@@ -142,6 +152,17 @@ fn identify(mut key: List[u64], picked: Picked) {
     list.clear(mut key)
     list.push(mut key, picked.low)
     list.append(mut key, list.slice(picked.words, picked.low, picked.high))
+}
+
+fn new_slot[S: key](
+    mut memo: Map[List[u64], u64],
+    mut states: List[Map[S, ()]],
+    mut key: List[u64],
+) -> u64 {
+    let i = list.len(states)
+    map.insert(mut memo, replace(mut key, list.new()), i)
+    list.push(mut states, map.new())
+    i
 }
 
 fn blocked(picked: Picked, previous: Option[u64]) -> bool noalloc {
@@ -168,11 +189,12 @@ pub fn check[S: key, I, O: key](
     let end = 2 * n
     let mut remaining = total
     let mut stack: List[Frame[S]] = list.new()
-    list.push(mut stack, Frame(state: None, next: links[end].1))
+    list.push(mut stack, Frame(state: None, slot: None, next: links[end].1))
     let mut picked = Picked(words: list.filled((n - 1) / 64 + 1, 0u64), low: 0, high: 0)
     let mut key: List[u64] = list.new()
     let mut memo: Map[List[u64], u64] = map.new()
     let mut states: List[Map[S, ()]] = list.new()
+    let mut memo_depth = 0u64
     let mut steps: u64 = 0
     let mut prefix: u64 = 0
     loop {
@@ -208,11 +230,17 @@ pub fn check[S: key, I, O: key](
                 return Linearizable(take path)
             }
             toggle(mut picked, candidate)
-            identify(mut key, picked)
-            if let Some(i) = map.get(memo, key) {
-                if map.contains(states[i], next) {
-                    toggle(mut picked, candidate)
-                    continue
+            let mut slot: Option[u64] = None
+            if depth < memo_depth {
+                identify(mut key, picked)
+                if let Some(i) = map.get(memo, key) {
+                    if map.contains(states[i], next) {
+                        toggle(mut picked, candidate)
+                        continue
+                    }
+                    slot = Some(i)
+                } else {
+                    slot = Some(new_slot(mut memo, mut states, mut key))
                 }
             }
             unlink(mut links, candidate)
@@ -221,23 +249,21 @@ pub fn check[S: key, I, O: key](
                 remaining -= 1
             }
             list.push(mut path, candidate)
-            list.push(mut stack, Frame(state: Some(take next), next: links[end].1))
+            list.push(mut stack, Frame(state: Some(take next), slot, next: links[end].1))
         } else {
             // No call after the first outstanding return can go next.
             let Some(entered) = list.pop(mut path) else {
                 return NonLinearizable(prefix)
             }
-            let Some(Frame(state: Some(take state), ..)) = list.pop(mut stack) else {
+            let Some(Frame(state: Some(take state), slot, ..)) = list.pop(mut stack) else {
                 fail("missing search frame")
             }
-            identify(mut key, picked)
-            let slot: u64 = match map.get(memo, key) {
+            let slot = match slot {
                 Some(i) => i,
                 None => {
-                    let i = list.len(states)
-                    map.insert(mut memo, clone(key), i)
-                    list.push(mut states, map.new())
-                    i
+                    identify(mut key, picked)
+                    memo_depth = order.max(memo_depth, depth)
+                    new_slot(mut memo, mut states, mut key)
                 },
             }
             map.insert(mut states[slot], take state, ())
