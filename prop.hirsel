@@ -120,8 +120,18 @@ pub fn list_of[T](take g: Gen[T], min: u64, max: u64) -> Gen[List[T]] {
         draw: fn(mut s: Source) -> List[T] {
             let at = list.len(s.tape)
             let n = choose(mut s, min, max, Branch)
-            let mut offsets: List[u64] = [at + 1]
-            let mut values: List[T] = list.new()
+            if n == 0 {
+                return list.new()
+            }
+            let mut values: List[T] = list.with_capacity(n)
+            if n == min {
+                for _i in 0 .. n {
+                    list.push(mut values, g.draw(mut s))
+                }
+                return take values
+            }
+            let mut offsets: List[u64] = list.with_capacity(n + 1)
+            list.push(mut offsets, at + 1)
             for _i in 0 .. n {
                 list.push(mut values, g.draw(mut s))
                 list.push(mut offsets, list.len(s.tape))
@@ -216,21 +226,52 @@ type Best {
     steps: u64
 }
 
-fn values(tape: List[Choice], from: u64, until: u64) -> List[u64] {
-    let mut result: List[u64] = list.with_capacity(list.len(tape) - (until - from))
-    for i in 0 .. list.len(tape) {
-        if i < from || i >= until {
-            list.push(mut result, tape[i].value)
-        }
+fn values(tape: List[Choice]) -> List[u64] {
+    let mut result: List[u64] = list.with_capacity(list.len(tape))
+    for choice in tape {
+        list.push(mut result, choice.value)
     }
     take result
 }
 
-fn without_chunk(tape: List[Choice], i: u64, start: u64, width: u64) -> List[u64] {
-    let Series(_, offsets) = tape[i].shape else {
+fn without_chunk(
+    mut out: List[u64],
+    replay: List[u64],
+    shape: Shape,
+    i: u64,
+    start: u64,
+    width: u64,
+    replacement: u64,
+) {
+    let Series(_, offsets) = shape else {
         fail("missing element boundaries")
     }
-    values(tape, offsets[start], offsets[start + width])
+    let from = offsets[start]
+    let until = offsets[start + width]
+    let end = list.len(replay)
+    list.clear(mut out)
+    if from == 1 && until == end {
+        list.push(mut out, replacement)
+        return
+    }
+    let keep = from + (end - until)
+    if list.capacity(out) < keep {
+        list.reserve(mut out, keep)
+    }
+    if keep <= 8 {
+        for k in 0 .. from {
+            list.push(mut out, replay[k])
+        }
+        for k in until .. end {
+            list.push(mut out, replay[k])
+        }
+    } else {
+        let _ = list.append_within(mut out, list.slice(replay, 0, from))
+        if until < end {
+            let _ = list.append_within(mut out, list.slice(replay, until, end))
+        }
+    }
+    out[i] = replacement
 }
 
 // The message up to its first colon, without numbers, which often vary with the input.
@@ -261,11 +302,50 @@ fn attempt[T](
         if cause(message) != best.cause {
             return false
         }
-        best.tape = replace(mut trial.tape, list.new())
+        let next = replace(mut trial.tape, list.new())
+        trial.tape = replace(mut best.tape, take next)
         best.message = take message
         return true
     }
     false
+}
+
+fn shrink_series[T](
+    mut best: Best,
+    g: Gen[T],
+    law: scoped[view] fn(T) -> Result[(), String],
+    i: u64,
+    x: u64,
+    min: u64,
+    budget: u64,
+    mut trial: Source,
+    mut chunk: Source,
+) -> bool {
+    let mut improved = false
+    let mut width = x - min
+    while width > 0 && !improved && best.steps < budget {
+        let mut start: u64 = 0
+        while start <= x - width && best.steps < budget {
+            without_chunk(
+                mut chunk.replay,
+                trial.replay,
+                best.tape[i].shape,
+                i,
+                start,
+                width,
+                x - width,
+            )
+            if attempt(mut best, g, law, mut chunk) {
+                let next = replace(mut chunk, source(rng.seed(0), list.new()))
+                chunk = replace(mut trial, take next)
+                improved = true
+                break
+            }
+            start += width
+        }
+        width /= 2
+    }
+    improved
 }
 
 fn shrink[T](
@@ -275,6 +355,7 @@ fn shrink[T](
     budget: u64,
     mut trial: Source,
 ) {
+    let mut chunk = source(rng.seed(0), list.new())
     while best.steps < budget {
         let mut improved = false
         for i in 0 .. list.len(best.tape) {
@@ -298,23 +379,18 @@ fn shrink[T](
                     }
                 },
                 Series(min, _) => {
-                    let mut width = x - min
-                    while width > 0 && !improved && best.steps < budget {
-                        let mut start: u64 = 0
-                        while start <= x - width && best.steps < budget {
-                            let mut chunk = source(
-                                rng.seed(0),
-                                without_chunk(best.tape, i, start, width),
-                            )
-                            chunk.replay[i] = x - width
-                            if attempt(mut best, g, law, mut chunk) {
-                                trial = take chunk
-                                improved = true
-                                break
-                            }
-                            start += width
-                        }
-                        width /= 2
+                    if x > min {
+                        improved = shrink_series(
+                            mut best,
+                            g,
+                            law,
+                            i,
+                            x,
+                            min,
+                            budget,
+                            mut trial,
+                            mut chunk,
+                        )
                     }
                 },
             }
@@ -334,8 +410,10 @@ pub fn check[T](
     law: scoped[view] fn(T) -> Result[(), String],
 ) -> Outcome[T] {
     let mut stream = rng.seed(cfg.seed)
+    let mut s = source(rng.seed(0), list.new())
     for index in 0 .. cfg.cases {
-        let mut s = source(rng.split(mut stream), list.new())
+        s.stream = rng.split(mut stream)
+        list.clear(mut s.tape)
         let original = g.draw(mut s)
         if let Error(take message) = law(original) {
             let mut best = Best(
@@ -344,9 +422,11 @@ pub fn check[T](
                 message: take message,
                 steps: 0,
             )
-            let mut replay = source(rng.seed(0), values(best.tape, 0, 0))
-            shrink(mut best, g, law, cfg.max_shrinks, mut replay)
-            list.clear(mut replay.tape)
+            let mut replay = source(rng.seed(0), values(best.tape))
+            if cfg.max_shrinks > 0 {
+                shrink(mut best, g, law, cfg.max_shrinks, mut replay)
+                list.clear(mut replay.tape)
+            }
             let shrunk = g.draw(mut replay)
             return Failed(
                 cfg.seed,

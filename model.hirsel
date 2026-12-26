@@ -784,57 +784,75 @@ fn fair_cycle(
     members: List[u64],
     component: u64,
 ) -> Option[List[CycleVisit]] {
+    let entry = view graph.vertices[members[0]]
+    let mut first = entry.end
+    let mut first_class = entry.end
+    for j in entry.first .. entry.end {
+        let edge = view graph.edges[j]
+        if first == entry.end && internal_edge(visits, edge.to, component) {
+            first = j
+        }
+        if first_class == entry.end && edge.class != 0 {
+            first_class = j
+        }
+        if first != entry.end && first_class != entry.end {
+            break
+        }
+    }
+    if first == entry.end {
+        return None
+    }
+    if first_class == entry.end {
+        return Some([EdgeWitness(first)])
+    }
     let mut classes: Map[u64, FairnessWitness] = map.new()
-    let mut first_edge: Option[u64] = None
-    for i in 0 .. list.len(members) {
+    let mut witnessed: u64 = 0
+    for j in first_class .. entry.end {
+        let edge = view graph.edges[j]
+        if edge.class != 0 {
+            map.update_or_insert(
+                mut classes,
+                edge.class,
+                FairnessWitness(enabled_prefix: 1, edge: None),
+                scoped fn(mut witness: FairnessWitness) {
+                    if witness.edge == None && internal_edge(visits, edge.to, component) {
+                        witness.edge = Some(j)
+                        witnessed += 1
+                    }
+                },
+            )
+        }
+    }
+    for i in 1 .. list.len(members) {
+        if witnessed == map.len(classes) {
+            break
+        }
         let vertex = view graph.vertices[members[i]]
         for j in vertex.first .. vertex.end {
             let edge = view graph.edges[j]
-            let inside = internal_edge(visits, edge.to, component)
-            if first_edge == None && inside {
-                first_edge = Some(j)
-            }
             if edge.class == 0 {
                 continue
             }
             // A class absent at the entry is already disabled on every witness walk.
-            let updated = map.update(
+            let _ = map.update(
                 mut classes,
                 edge.class,
                 scoped fn(mut witness: FairnessWitness) {
                     if witness.enabled_prefix == i {
                         witness.enabled_prefix += 1
                     }
-                    if witness.edge == None && inside {
+                    if witness.edge == None && internal_edge(visits, edge.to, component) {
                         witness.edge = Some(j)
+                        witnessed += 1
                     }
                 },
             )
-            if i == 0 && updated == None {
-                map.insert(
-                    mut classes,
-                    edge.class,
-                    FairnessWitness(
-                        enabled_prefix: 1,
-                        edge: if inside {
-                            Some(j)
-                        } else {
-                            None
-                        },
-                    ),
-                )
-            }
         }
     }
-    let Some(first) = first_edge else {
-        return None
-    }
     let mut walk: List[CycleVisit] = list.new()
-    let mut has_edge = false
     for (_, witness) in classes {
         if let Some(edge) = witness.edge {
             list.push(mut walk, EdgeWitness(edge))
-            has_edge = true
         } else if witness.enabled_prefix < list.len(members) {
             // The first missing member is a concrete witness of disablement.
             list.push(mut walk, StateWitness(members[witness.enabled_prefix]))
@@ -842,7 +860,7 @@ fn fair_cycle(
             return None
         }
     }
-    if !has_edge {
+    if witnessed == 0 {
         list.push(mut walk, EdgeWitness(first))
     }
     Some(take walk)
@@ -854,31 +872,42 @@ fn return_edges(
     members: List[u64],
     component: u64,
 ) -> List[u64] {
-    let mut incoming: List[List[u64]] = list.with_capacity(list.len(graph.vertices))
-    for _i in 0 .. list.len(graph.vertices) {
-        list.push(mut incoming, list.new())
+    if list.len(members) == 1 {
+        return list.new()
     }
-    for from in members {
-        let vertex = view graph.vertices[from]
-        for i in vertex.first .. vertex.end {
+    let no_edge = list.len(graph.edges)
+    let mut heads = list.filled(list.len(graph.vertices), no_edge)
+    let mut incoming: List[(u64, u64)] = list.with_capacity(list.len(members))
+    let mut member = list.len(members)
+    while member > 1 {
+        member -= 1
+        let vertex = view graph.vertices[members[member]]
+        let mut i = vertex.end
+        while i > vertex.first {
+            i -= 1
             let to = graph.edges[i].to
             if internal_edge(visits, to, component) {
-                list.push(mut incoming[to], i)
+                let next = list.len(incoming)
+                list.push(mut incoming, (i, heads[to]))
+                heads[to] = next
             }
         }
     }
     let entry = members[0]
-    let no_edge = list.len(graph.edges)
     let mut back: List[u64] = list.filled(list.len(graph.vertices), no_edge)
-    let mut queue: List[u64] = [entry]
+    let mut queue: List[u64] = list.with_capacity(list.len(members))
+    list.push(mut queue, entry)
     let mut cursor: u64 = 0
     while cursor < list.len(queue) {
-        for i in incoming[queue[cursor]] {
+        let mut link = heads[queue[cursor]]
+        while link != no_edge {
+            let (i, next) = incoming[link]
             let from = graph.edges[i].from
-            if from != entry && back[from] == no_edge {
+            if back[from] == no_edge {
                 back[from] = i
                 list.push(mut queue, from)
             }
+            link = next
         }
         cursor += 1
     }
