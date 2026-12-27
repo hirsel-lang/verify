@@ -1355,7 +1355,9 @@ pub fn follow[S: key, A: key](m: Model[S, A], b: Bounds, actions: List[A]) -> Fo
                     kept += 1
                 },
                 Error(Disabled) => {},
-                Error(take reason) => return FollowFailed(index, take reason),
+                Error(FollowViolated(label)) => return FollowFailed(index, FollowViolated(take label)),
+                Error(FollowHandler(name, detail)) => return FollowFailed(index, FollowHandler(take name, take detail)),
+                Error(FollowLimit(limit)) => return FollowFailed(index, FollowLimit(take limit)),
             }
         }
         if kept == 0 {

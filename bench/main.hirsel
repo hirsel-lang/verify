@@ -82,7 +82,11 @@ pub fn main(c: Clock, out: Stdout) -> Result[(), WriteError] waits {
                 match verdict {
                     Linearizable(path) if !bad && list.len(path) == calls => {},
                     NonLinearizable(_) if bad => {},
-                    _ => fail("wrong verdict for \(calls) calls by \(clients)"),
+                    verify.lincheck.Linearizable(..)
+                        | verify.lincheck.NonLinearizable(..)
+                        | verify.lincheck.BudgetExceeded => fail(
+                        "wrong verdict for \(calls) calls by \(clients)",
+                    ),
                 }
                 stdout.write(
                     out, "clients=\(clients) bad=\(bad) calls=\(calls) us=\(ns / 1000) ns_per_call=\(ns / calls)\n",

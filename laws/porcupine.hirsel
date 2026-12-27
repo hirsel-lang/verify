@@ -47,7 +47,8 @@ fn jepsen(mut exhausted: String, id: u64, legal: bool, events: Bytes) -> Result[
             string.push(mut exhausted, " etcd_\(id)")
             Ok(())
         },
-        _ => fail("etcd_\(id) disagrees with Porcupine"),
+        lincheck.Linearizable(..)
+            | lincheck.NonLinearizable(..) => fail("etcd_\(id) disagrees with Porcupine"),
     }
 }
 

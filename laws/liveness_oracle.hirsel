@@ -202,7 +202,8 @@ fn liveness_matches_every_state_set() -> Result[(), String] {
                 }
                 unanswered += 1
             },
-            _ => return Error("graph \(graph): inconclusive"),
+            model.Inconclusive(..)
+                | model.LivenessHandler(..) => return Error("graph \(graph): inconclusive"),
         }
     }
     assert(satisfied > 300 && unanswered > 300)
