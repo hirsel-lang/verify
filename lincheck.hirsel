@@ -166,11 +166,93 @@ type Seen[S: key] {
     rest: Map[S, ()]
 }
 
+type StartHead {
+    zero: u64,
+    offset: u64,
+    cap: u64,
+    used: u64
+}
+
 type Memo[S: key] {
-    near: Map[(u64, u64), u64],
+    starts: List[StartHead],
+    entries: List[(u64, u64)],
     far: Map[List[u64], u64],
     key: List[u64],
     slots: List[Seen[S]]
+}
+
+fn bits_hash(bits: u64) -> u64 noalloc {
+    let x = int.wrapping_mul(bits ^ (bits >> 33), 0xbf58476d1ce4e5b9u64)
+    x ^ (x >> 31)
+}
+
+fn near_slot[S: key](mut memo: Memo[S], start: u64, bits: u64, fresh: u64) -> u64 {
+    let n = list.len(memo.starts)
+    if start >= n {
+        list.fill(mut memo.starts, start + 1 - n, StartHead(zero: 0, offset: 0, cap: 0, used: 0))
+    }
+    let head = memo.starts[start]
+    if bits == 0 {
+        if head.zero != 0 {
+            return head.zero - 1
+        }
+        memo.starts[start].zero = fresh + 1
+        return fresh
+    }
+    if head.cap == 0 {
+        if head.used == 0 {
+            memo.starts[start].offset = bits
+            memo.starts[start].used = fresh + 1
+            return fresh
+        }
+        if head.offset == bits {
+            return head.used - 1
+        }
+        let off = list.len(memo.entries)
+        list.fill(mut memo.entries, 8, (0u64, 0u64))
+        let h0 = bits_hash(head.offset) & 7
+        memo.entries[off + h0] = (head.offset, head.used)
+        let mut h1 = bits_hash(bits) & 7
+        if h1 == h0 {
+            h1 = (h1 + 1) & 7
+        }
+        memo.entries[off + h1] = (bits, fresh + 1)
+        memo.starts[start] = StartHead(zero: head.zero, offset: off, cap: 8, used: 2)
+        return fresh
+    }
+    let mask = head.cap - 1
+    let mut idx = bits_hash(bits) & mask
+    loop {
+        let (k, v) = memo.entries[head.offset + idx]
+        if v == 0 {
+            memo.entries[head.offset + idx] = (bits, fresh + 1)
+            let used = head.used + 1
+            if used * 2 >= head.cap {
+                let new_cap = head.cap * 2
+                let new_off = list.len(memo.entries)
+                list.fill(mut memo.entries, new_cap, (0u64, 0u64))
+                let new_mask = new_cap - 1
+                for j in 0u64 .. head.cap {
+                    let entry = memo.entries[head.offset + j]
+                    if entry.1 != 0 {
+                        let mut at = bits_hash(entry.0) & new_mask
+                        while memo.entries[new_off + at].1 != 0 {
+                            at = (at + 1) & new_mask
+                        }
+                        memo.entries[new_off + at] = entry
+                    }
+                }
+                memo.starts[start] = StartHead(zero: head.zero, offset: new_off, cap: new_cap, used)
+            } else {
+                memo.starts[start].used = used
+            }
+            return fresh
+        }
+        if k == bits {
+            return v - 1
+        }
+        idx = (idx + 1) & mask
+    }
 }
 
 fn window(picked: Picked) -> Option[(u64, u64)] noalloc {
@@ -193,11 +275,11 @@ fn window(picked: Picked) -> Option[(u64, u64)] noalloc {
 
 fn slot_of[S: key](mut memo: Memo[S], picked: Picked) -> u64 {
     let fresh = list.len(memo.slots)
-    if let Some(key) = window(picked) {
-        if let Some(i) = map.get(memo.near, key) {
+    if let Some((start, bits)) = window(picked) {
+        let i = near_slot(mut memo, start, bits, fresh)
+        if i != fresh {
             return i
         }
-        map.insert(mut memo.near, key, fresh)
     } else {
         list.clear(mut memo.key)
         list.append(mut memo.key, list.slice(picked.words, picked.low, picked.high))
@@ -251,9 +333,7 @@ pub fn check[S: key, I, O: key](
     let mut stack: List[Frame[S]] = list.new()
     list.push(mut stack, Frame(state: None, slot: None, next: links[end].1))
     let mut picked = Picked(words: list.filled((n - 1) / 64 + 1, 0u64), low: 0, high: 0)
-    let mut memo: Memo[
-        S,
-    ] = Memo(near: map.new(), far: map.new(), key: list.new(), slots: list.new())
+    let mut memo: Option[Memo[S]] = None
     let mut memo_depth = 0u64
     let mut steps: u64 = 0
     let mut prefix: u64 = 0
@@ -292,12 +372,14 @@ pub fn check[S: key, I, O: key](
             toggle(mut picked, candidate)
             let mut slot: Option[u64] = None
             if depth < memo_depth {
-                let i = slot_of(mut memo, picked)
-                if seen(memo.slots[i], next) {
-                    toggle(mut picked, candidate)
-                    continue
+                if let Some(mut m) = memo {
+                    let i = slot_of(mut m, picked)
+                    if seen(m.slots[i], next) {
+                        toggle(mut picked, candidate)
+                        continue
+                    }
+                    slot = Some(i)
                 }
-                slot = Some(i)
             }
             unlink(mut links, candidate)
             if definite {
@@ -314,14 +396,25 @@ pub fn check[S: key, I, O: key](
             let Some(Frame(state: Some(take state), slot, ..)) = list.pop(mut stack) else {
                 fail("missing search frame")
             }
-            let slot = match slot {
-                Some(i) => i,
-                None => {
-                    memo_depth = order.max(memo_depth, depth)
-                    slot_of(mut memo, picked)
-                },
+            if let None = memo {
+                memo = Some(Memo(
+                    starts: list.new(),
+                    entries: list.new(),
+                    far: map.new(),
+                    key: list.new(),
+                    slots: list.new(),
+                ))
             }
-            remember(mut memo.slots[slot], take state)
+            if let Some(mut m) = memo {
+                let slot = match slot {
+                    Some(i) => i,
+                    None => {
+                        memo_depth = order.max(memo_depth, depth)
+                        slot_of(mut m, picked)
+                    },
+                }
+                remember(mut m.slots[slot], take state)
+            }
             toggle(mut picked, entered)
             if let Returned(_, _, _) = h.rows[entered].completion {
                 relink(mut links, n + entered)
