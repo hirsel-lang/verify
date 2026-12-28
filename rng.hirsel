@@ -7,10 +7,9 @@ pub fn seed(value: u64) -> Rng noalloc {
 }
 
 pub fn next_u64(mut r: Rng) -> u64 noalloc {
+    let word = std.rand.derive(r.state, 0)
     r.state = int.wrapping_add(r.state, 0x9e3779b97f4a7c15)
-    let a = int.wrapping_mul(r.state ^ (r.state >> 30), 0xbf58476d1ce4e5b9)
-    let b = int.wrapping_mul(a ^ (a >> 27), 0x94d049bb133111eb)
-    b ^ (b >> 31)
+    word
 }
 
 /// Uniform over the closed interval, including the full word range.
